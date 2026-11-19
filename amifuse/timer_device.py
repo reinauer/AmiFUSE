@@ -299,7 +299,7 @@ class AmiFuseTimerDevice(TimerDevice):
                 del self._delays[task]
                 self.delays_ended += 1
                 try:
-                    self._exec.signal_func.signal(task, SIGF_SINGLE)
+                    self._exec.signal(task, SIGF_SINGLE)
                 except Exception as exc:
                     log_timer.warning("deliver: Delay() of task 0x%06x not ended: %s", task, exc)
                     continue
@@ -392,7 +392,7 @@ class AmiFuseTimerDevice(TimerDevice):
             return 0, 0
         if not (0 <= sigbit < 32) or task == 0:
             return 0, 0
-        self._exec.signal_func.signal(task, 1 << sigbit)
+        self._exec.signal(task, 1 << sigbit)
         return task, 1 << sigbit
 
     def _register_port(self, port):

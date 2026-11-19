@@ -32,8 +32,8 @@ classifiers = [
 
 dependencies = [
     "fusepy>=3.0",
-    # 0.10.0 changed the API this code uses; there will be no 0.9.2.
-    "amitools[vamos]==0.9.1",
+    # A minor release may change the API this code uses, as 0.10.0 did.
+    "amitools[vamos]>=0.10.0,<0.11",
     # amitools only asks for 0.5.0; 0.5.2 dispatches memory callbacks
     # across the full 32-bit address space and has Windows wheels on PyPI.
     "machine68k>=0.5.2",

@@ -63,7 +63,7 @@ jobs:
         working-directory: ${{ runner.temp }}
         run: |
           python -m amifuse --help
-          python -c "from importlib.metadata import version; import greenlet, machine68k; assert version('amitools') == '0.9.1'; assert version('machine68k') == '0.5.2'; print('greenlet', version('greenlet'), 'machine68k', version('machine68k'))"
+          python -c "from importlib.metadata import version; import greenlet, machine68k; assert version('amitools').split('.')[:2] == ['0', '10'], version('amitools'); assert version('machine68k') == '0.5.2'; print('greenlet', version('greenlet'), 'machine68k', version('machine68k'))"
           python -c "from pathlib import Path; import tempfile; from amifuse.rdb_inspect import detect_adf; d=tempfile.TemporaryDirectory(); p=Path(d.name)/'test.adf'; p.write_bytes(b'DOS\0'+bytes(901116)); assert detect_adf(p) is not None"
       - name: Check the bundled FastFileSystem in the installed package
         working-directory: ${{ runner.temp }}

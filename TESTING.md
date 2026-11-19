@@ -2,13 +2,14 @@
 
 ## Windows physical-disk release checks
 
-AmiFUSE requires upstream amitools 0.9.1, which includes the
+AmiFUSE requires upstream amitools 0.10, which includes the
 physical-disk support, partition range locks, and scheduler changes
 AmiFUSE needs.
 
 The installed-wheel CI job checks ordinary-image commands with the
-declared `amitools[vamos]==0.9.1` and with `machine68k==0.5.2`, the
-lowest release the declared `machine68k>=0.5.2` allows. It
+declared `amitools[vamos]>=0.10.0,<0.11`, which resolves to the newest 0.10
+release, and with `machine68k==0.5.2`, the lowest release the declared
+`machine68k>=0.5.2` allows. It
 installs the AmiFUSE wheel with dependency resolution enabled, checks the
 resulting dependencies, and exercises the installed package outside the
 checkout.
