@@ -25,7 +25,7 @@ What it relies on in amitools:
   it waits for the port's signal. AmiFuseExecLibrary waits on both.
 - The stub binds a call's arguments and its result by the method's
   annotations, so WaitPort keeps amitools' (msg_port: MsgPort) -> Message.
-- signal_func.wait() suspends the current task until one of the signals
+- wait() suspends the current task until one of the signals
   is set, and takes the signals it returns.
 """
 
@@ -71,7 +71,7 @@ class AmiFuseExecLibrary(ExecLibrary):
                 if msg_port.flags.val != MsgPortFlags.PA_SIGNAL or not 0 <= sig_bit < 32:
                     # nothing would ever wake us: let amitools report it
                     break
-                self.signal_func.wait(1 << sig_bit)
+                self.wait(1 << sig_bit)
         return super().WaitPort(ctx, msg_port)
 
     def DoIO(self, ctx, io_request):

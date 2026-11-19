@@ -150,7 +150,7 @@ def _assert_done_and_off_the_port(timer, io=IO):
     assert timer.mem.r8(io + 8) == NT_REPLYMSG
     assert timer.mem.r8s(io + 31) == 0
     assert timer.exec.CheckIO(timer.ctx, io) == io
-    assert timer.exec.signal_func.sent == []
+    assert timer.exec.signals_sent == []
     # Nothing comes later: no stray reply on the handler's port.
     assert timer.device.next_deadline() == float("inf")
     assert timer.device.deliver(fast_forward=True) == {}

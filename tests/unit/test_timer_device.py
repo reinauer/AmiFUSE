@@ -97,16 +97,6 @@ class FakeAlloc:
         return SimpleNamespace(addr=addr, free=lambda: self.live.remove(addr))
 
 
-class Signals:
-    """Exec's signal function in AmiFUSE's fallback mode: records the bits."""
-
-    def __init__(self):
-        self.sent = []
-
-    def signal(self, task, bits):
-        self.sent.append((task, bits))
-
-
 def _exec_lib(mem, device):
     """An ExecLibrary with just what SendIO, AbortIO and WaitIO use."""
     from amitools.vamos.lib.ExecLibrary import ExecLibrary
@@ -118,7 +108,9 @@ def _exec_lib(mem, device):
     exec_lib = ExecLibrary.__new__(ExecLibrary)
     exec_lib.mem = mem
     exec_lib.port_mgr = PortManager(None)
-    exec_lib.signal_func = Signals()
+    # Exec's signal() in AmiFUSE's fallback mode: records the bits.
+    exec_lib.signals_sent = []
+    exec_lib.signal = lambda task, bits: exec_lib.signals_sent.append((task, bits))
     vlib = SimpleNamespace(get_impl=lambda: device)
     exec_lib.lib_mgr = SimpleNamespace(
         get_vlib_by_addr=lambda addr: vlib if addr == BASE else None)
@@ -275,7 +267,7 @@ class TestTimerDevice:
         assert timer.mem.r8(IO + 30) & 1 == 1          # IOF_QUICK: CheckIO says done
         assert timer.mem.r8(IO + 8) == NT_REPLYMSG
         assert timer.mem.r8s(IO + 31) == 0
-        assert timer.exec.signal_func.sent == [(TASK, 1 << SIGBIT)]
+        assert timer.exec.signals_sent == [(TASK, 1 << SIGBIT)]
         assert timer.exec.CheckIO(timer.ctx, IO) == IO
         assert timer.device.deliver(fast_forward=True) == {}
         assert timer.device.deliveries == 1
@@ -306,10 +298,10 @@ class TestTimerDevice:
         timer.clock.now = 101.0
         timer.device.deliver()
         timer.exec.WaitIO(timer.ctx, IO)
-        timer.exec.signal_func.sent.clear()
+        timer.exec.signals_sent.clear()
         assert timer.exec.AbortIO(timer.ctx, IO) == 0
         assert timer.exec.port_mgr.has_msg(PORT) is False
-        assert timer.exec.signal_func.sent == []
+        assert timer.exec.signals_sent == []
 
     def test_close_device_drops_the_request(self, timer):
         """CloseDevice forgets a pending request, so it is never replied."""
@@ -426,7 +418,7 @@ class TestDelays:
         assert timer.device.next_delay() == 101.0
         timer.clock.now = 101.0
         assert timer.device.deliver() == {TASK: SIGF_SINGLE}
-        assert timer.exec.signal_func.sent == [(TASK, SIGF_SINGLE)]
+        assert timer.exec.signals_sent == [(TASK, SIGF_SINGLE)]
         assert timer.device.delays_ended == 1
         # the other task's delay is the next deadline
         assert timer.device.next_deadline() == 102.0
@@ -467,7 +459,7 @@ class TestDelays:
         def fail(task, bits):
             raise RuntimeError("no such task")
 
-        timer.exec.signal_func.signal = fail
+        timer.exec.signal = fail
         timer.device.add_delay(TASK, 101.0)
         timer.clock.now = 101.0
         assert timer.device.deliver() == {}
@@ -484,14 +476,14 @@ class TestDelays:
             cpu=SimpleNamespace(r_reg=lambda reg: ticks),
             exec_lib=SimpleNamespace(
                 exec_lib=SimpleNamespace(this_task=SimpleNamespace(aptr=task)),
-                signal_func=SimpleNamespace(wait=waits.append)))
+                wait=waits.append))
         return lib, ctx, waits
 
     def test_dos_delay_notes_the_deadline_and_waits_on_sigf_single(self, timer):
         from amifuse.timer_device import SIGF_SINGLE
 
         lib, ctx, waits = self._dos(timer, ticks=50)
-        assert lib.Delay(ctx) == 0
+        assert lib.Delay(ctx, 50) == 0
         assert timer.device.next_delay() == 101.0
         assert waits == [SIGF_SINGLE]
 
@@ -499,9 +491,10 @@ class TestDelays:
         from amitools.vamos.lib.DosLibrary import DosLibrary
 
         slept = []
-        monkeypatch.setattr(DosLibrary, "Delay", lambda self, ctx: slept.append(1) or 0)
+        monkeypatch.setattr(DosLibrary, "Delay",
+                            lambda self, ctx, ticks: slept.append(1) or 0)
         lib, ctx, waits = self._dos(timer, ticks=0)
-        lib.Delay(ctx)
+        lib.Delay(ctx, 0)
         assert timer.device.next_delay() == float("inf")
         assert waits == []
         # amitools' Delay() takes it

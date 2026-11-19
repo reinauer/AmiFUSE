@@ -256,7 +256,7 @@ class BootstrapAllocator:
             dn.dol_Priority.val = 0
             dn.dol_Startup.val = fssm_mem.addr >> 2
             dn.dol_SegList.bptr = handler_seglist_bptr
-            dn.dol_GlobVec.bptr = 0xFFFFFFFF
+            dn.dol_GlobVec.val = -1
             dn.dol_Name.bptr = name_mem.addr >> 2
 
             return {
