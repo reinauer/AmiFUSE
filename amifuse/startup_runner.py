@@ -12,7 +12,7 @@ inside the wait, with the signals Wait() returns. Child processes it
 creates with CreateNewProc() are scheduler tasks too and run in the same
 run().
 
-What it relies on in amitools 0.9.0 or later:
+What it relies on in amitools 0.10:
 - Scheduler.run_until_idle(max_cycles) runs the ready tasks and returns
   RunResult.IDLE once all wait, BUSY when the budget is spent, DONE when
   none is left; a task woken with set_signal() from outside runs on at the
@@ -24,6 +24,8 @@ What it relies on in amitools 0.9.0 or later:
   port queues there, and GetMsg() unlinks the message it takes from the
   port's list in memory. WaitPort()/WaitPkt() on an empty registered port
   wait in AmiFuseExecLibrary/AmiFuseDosLibrary.
+- ExecLibrary.notify_port() runs a PA_SOFTINT port's mp_SoftInt, as
+  PutMsg() does.
 """
 
 import sys
@@ -369,7 +371,12 @@ class HandlerLauncher:
     # ---- signals ----
 
     def _signal_port(self, port_addr: int):
-        """Signal the task of a PA_SIGNAL port, as PutMsg() does."""
+        """Tell the port's owner a message arrived, as PutMsg() does.
+
+        A PA_SIGNAL port's task gets the port's signal. A PA_SOFTINT port
+        goes to amitools' PutMsg() logic, which runs the port's mp_SoftInt
+        before returning, as exec does when called from a task.
+        """
         try:
             flags = self.mem.r8(port_addr + self._mp_flags_offset)
             sigbit = self.mem.r8(port_addr + self._mp_sigbit_offset)
@@ -377,6 +384,9 @@ class HandlerLauncher:
         except Exception as e:
             if self._debug:
                 print(f"[amifuse] WARNING: port 0x{port_addr:x} unreadable: {e}")
+            return
+        if flags == MsgPortFlags.PA_SOFTINT:
+            self.exec_impl.notify_port(port_addr)
             return
         if flags != MsgPortFlags.PA_SIGNAL or not 0 <= sigbit < 32 or task_addr == 0:
             return
