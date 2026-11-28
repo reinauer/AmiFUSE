@@ -39,6 +39,10 @@ DOS_BASE = 0x444F5300  # "DOS\0"
 _LONG_NAME_TAGS = ("DOS6", "DOS7")
 _DOS_TAG_RE = re.compile(r"DOS[0-7]\Z")
 _VER_RE = re.compile(rb"\$VER:\s*([\x20-\x7e]{1,120})")
+# os9-rbf-handler 1.0 numbered its DOS types differently and knows neither
+# OS-9/6809 nor the half-sector layout, which AmiFUSE detects for 1.1.
+MIN_OS9_RELEASE = (1, 1)
+_OS9_VER_RE = re.compile(r"os9-rbf-handler\s+(\d+)\.(\d+)")
 
 
 @dataclass
@@ -204,6 +208,28 @@ def find_version(data: bytes) -> Optional[str]:
     return match.group(1).decode("ascii").strip() or None
 
 
+def os9_release(version: Optional[str]) -> Optional[Tuple[int, int]]:
+    """Return the (major, minor) release of an os9-rbf-handler $VER text,
+    or None for another driver or no $VER text."""
+    match = _OS9_VER_RE.match(version or "")
+    if match is None:
+        return None
+    return int(match.group(1)), int(match.group(2))
+
+
+def old_os9_handler(version: Optional[str]) -> Optional[str]:
+    """Say why an os9-rbf-handler release before 1.1 is not fit for AmiFUSE,
+    or return None: for 1.1 or later, another driver or no $VER text."""
+    from .rbf_image import DRIVER_NAME
+
+    release = os9_release(version)
+    if release is None or release >= MIN_OS9_RELEASE:
+        return None
+    need = ".".join(map(str, MIN_OS9_RELEASE))
+    return (f"{version} is too old: AmiFUSE needs {DRIVER_NAME} {need} or "
+            f"later, whose DOS types and OS-9/6809 support it relies on")
+
+
 def _identity(path: Path, what: str, subject: str, remedy: str) -> Tuple[Optional[str], str]:
     """Return a driver's $VER text (or None) and its sha256.
 
@@ -277,7 +303,8 @@ def find_folder_driver(dos_type: int, subject: str, quiet: bool = False) -> Reso
 
 def find_os9_driver(dos_type: int, subject: str) -> ResolvedDriver:
     """Pick os9-rbf-handler for an OS-9 volume (OS9\\0-OS9\\3) that has no
-    driver of its own: the copy in the user's drivers folder.
+    driver of its own: the copy in the user's drivers folder. A release of
+    it before 1.1 is refused (see old_os9_handler()).
 
     AmiFUSE bundles no OS-9 handler. subject is the first line of the error
     raised when there is none, naming the volume.
@@ -293,6 +320,14 @@ def find_os9_driver(dos_type: int, subject: str) -> ResolvedDriver:
             version, digest = _identity(
                 path, f"your {DRIVER_NAME}", subject,
                 "Make it readable, remove it, or use --driver.")
+            problem = old_os9_handler(version)
+            if problem is not None:
+                raise DriverNotFound(
+                    f"{subject}\n"
+                    f"Your {path}: {problem}.\n"
+                    f"Replace it with the handler from the latest release "
+                    f"archive at {RELEASES_URL}"
+                )
             label = version or f"sha256 {digest[:12]}"
             return ResolvedDriver(
                 path, "user", f"{path} (your drivers folder, {label})",

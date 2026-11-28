@@ -18,7 +18,7 @@ from amitools.fs.blkdev.DiskGeometry import DiskGeometry
 from amitools.fs.blkdev.RawBlockDevice import RawBlockDevice
 from amitools.fs.rdb.RDisk import RDisk
 
-from amifuse import rbf_image
+from amifuse import driver_resolver, rbf_image
 from amifuse.bootstrap import SyntheticRbfDosEnv
 from amifuse.driver_resolver import DriverNotFound
 from amifuse.rbf_image import (
@@ -260,10 +260,101 @@ def test_driver_comes_from_the_users_drivers_folder(user_driver_dir, tmp_path):
     with pytest.raises(DriverNotFound, match="os9-rbf-handler"):
         resolve_driver(image, None, None, None, rbf_info=vol)
     handler = user_driver_dir / rbf_image.DRIVER_NAME
-    handler.write_bytes(b"\x00\x00\x03\xf3$VER: os9-rbf-handler 1.0 (1.1.2026)\x00")
+    handler.write_bytes(b"\x00\x00\x03\xf3$VER: os9-rbf-handler 1.1 (27.11.2026)\x00")
     resolved = resolve_driver(image, None, None, None, rbf_info=vol)
     assert (resolved.path, resolved.source) == (handler, "user")
-    assert resolved.version == "os9-rbf-handler 1.0 (1.1.2026)"
+    assert resolved.version == "os9-rbf-handler 1.1 (27.11.2026)"
+
+
+HANDLER_1_0 = b"\x00\x00\x03\xf3$VER: os9-rbf-handler 1.0 (2026-11-19)\x00"
+HANDLER_1_1 = b"\x00\x00\x03\xf3$VER: os9-rbf-handler 1.1 (2026-11-27)\x00"
+
+
+@pytest.mark.parametrize("version, release", [
+    ("os9-rbf-handler 1.0 (2026-11-19)", (1, 0)),
+    ("os9-rbf-handler 1.1 (2026-11-27)", (1, 1)),
+    ("os9-rbf-handler 2.10 (2027-01-01)", (2, 10)),
+    ("FastFileSystem 47.5 (1.1.2021)", None),
+    (None, None),
+])
+def test_os9_release(version, release):
+    assert driver_resolver.os9_release(version) == release
+
+
+@pytest.mark.parametrize("version", [
+    "os9-rbf-handler 1.1 (2026-11-27)", "os9-rbf-handler 1.2 (2027-01-01)",
+    "os9-rbf-handler 2.0 (2027-01-01)", "FastFileSystem 47.5 (1.1.2021)", None,
+])
+def test_handler_from_release_1_1_on_is_not_old(version):
+    assert driver_resolver.old_os9_handler(version) is None
+
+
+def test_handler_1_0_in_the_drivers_folder_is_refused(user_driver_dir, tmp_path):
+    """1.0 numbered its DOS types differently and knows no OS-9/6809, so a
+    disk AmiFUSE names OS-9/6809 would be misread through it."""
+    from amifuse.fuse_fs import resolve_driver
+
+    image = _write(tmp_path, _os9_6809_volume(64))
+    vol = find_rbf_volumes(image)[0]
+    handler = user_driver_dir / rbf_image.DRIVER_NAME
+    handler.write_bytes(HANDLER_1_0)
+    with pytest.raises(DriverNotFound) as caught:
+        resolve_driver(image, None, None, None, rbf_info=vol)
+    message = str(caught.value)
+    assert message.startswith("OS-9 disk image detected")
+    assert str(handler) in message
+    assert "os9-rbf-handler 1.0 (2026-11-19) is too old" in message
+    assert "os9-rbf-handler 1.1 or later" in message
+    assert rbf_image.RELEASES_URL in message
+
+    handler.write_bytes(HANDLER_1_1)
+    assert resolve_driver(image, None, None, None, rbf_info=vol).path == handler
+
+
+def test_rdb_partition_with_handler_1_0_in_the_drivers_folder(user_driver_dir, tmp_path):
+    from amifuse.fuse_fs import resolve_driver
+
+    image = _os9_rdb(tmp_path / "disk.hdf", DOS_OS9K_LE)
+    (user_driver_dir / rbf_image.DRIVER_NAME).write_bytes(HANDLER_1_0)
+    with pytest.raises(DriverNotFound, match="is too old"):
+        resolve_driver(image, None, None, "OS9")
+
+
+def test_inspect_names_a_handler_1_0(user_driver_dir, tmp_path, capsys):
+    from amifuse import fuse_fs
+
+    image = _write(tmp_path, _os9k_volume(64, False))
+    (user_driver_dir / rbf_image.DRIVER_NAME).write_bytes(HANDLER_1_0)
+    fuse_fs.main(["inspect", "--json", str(image)])
+    out = json.loads(capsys.readouterr().out)
+    assert out["driver"] is None
+    assert "is too old" in out["note"]
+
+
+def test_explicit_handler_1_0_is_used_with_a_warning(user_driver_dir, tmp_path, capsys):
+    from amifuse.fuse_fs import resolve_driver
+
+    image = _write(tmp_path, _os9_6809_volume(64))
+    vol = find_rbf_volumes(image)[0]
+    handler = tmp_path / "old-handler"
+    handler.write_bytes(HANDLER_1_0)
+    resolved = resolve_driver(image, handler, None, None, rbf_info=vol)
+    assert (resolved.path, resolved.source) == (handler, "explicit")
+    err = capsys.readouterr().err
+    assert err.startswith(f"Warning: {handler}: os9-rbf-handler 1.0 (2026-11-19) is too old")
+    assert rbf_image.RELEASES_URL in err
+
+
+@pytest.mark.parametrize("data", [HANDLER_1_1, b"\x00\x00\x03\xf3$VER: FastFileSystem 47.5\x00"])
+def test_explicit_driver_gets_no_warning(user_driver_dir, tmp_path, capsys, data):
+    from amifuse.fuse_fs import resolve_driver
+
+    image = _write(tmp_path, _os9k_volume(64, True))
+    vol = find_rbf_volumes(image)[0]
+    handler = tmp_path / "h"
+    handler.write_bytes(data)
+    resolve_driver(image, handler, None, None, rbf_info=vol)
+    assert capsys.readouterr().err == ""
 
 
 def test_explicit_driver_wins(user_driver_dir, tmp_path):
@@ -318,7 +409,7 @@ def test_rdb_os9_partition_without_driver_in_the_rdb(user_driver_dir, tmp_path, 
     assert rbf_image.RELEASES_URL in message
 
     handler = user_driver_dir / rbf_image.DRIVER_NAME
-    handler.write_bytes(b"\x00\x00\x03\xf3$VER: os9-rbf-handler 1.0 (1.1.2026)\x00")
+    handler.write_bytes(b"\x00\x00\x03\xf3$VER: os9-rbf-handler 1.1 (27.11.2026)\x00")
     resolved = resolve_driver(image, None, None, "OS9")
     assert (resolved.path, resolved.source) == (handler, "user")
 

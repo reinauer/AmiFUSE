@@ -439,7 +439,9 @@ welcome.
 [`os9-rbf-handler`](https://github.com/cdhooper/amiga_os9_rbf_handler), an
 AmigaOS filesystem handler for OS-9 RBF disks, reads and writes OS-9/6809
 (including NitrOS-9), OS-9/68k and OS-9000 disks of either byte order.
-AmiFUSE does not bundle it, and needs release 1.1 or later. To install it,
+AmiFUSE does not bundle it, and needs release 1.1 or later: it refuses an
+older one in your drivers folder, and warns about one given with `--driver`,
+because release 1.0 numbered its DOS types differently. To install it,
 download the archive of the latest release from its
 [releases page](https://github.com/cdhooper/amiga_os9_rbf_handler/releases), e.g. `os9_rbf_handler_1.1.lha`, and copy the
 handler from it into your drivers folder. The file must be named exactly

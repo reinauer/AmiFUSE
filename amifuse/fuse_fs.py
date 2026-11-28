@@ -6456,6 +6456,7 @@ def resolve_driver(
             and rbf_info is None and part_info is None):
         part_info = get_partition_info(image, block_size, partition)
     if driver is not None:
+        _warn_old_os9_handler(Path(driver))
         return ResolvedDriver(Path(driver), "explicit", str(driver))
     if adf_info is not None:
         floppy_type = "HD" if adf_info.is_hd else "DD"
@@ -6501,6 +6502,23 @@ def resolve_driver(
         f"Partition {escape_text(name)} has no filesystem driver for "
         f"{driver_resolver.dos_tag(dostype)} in its RDB.",
     )
+
+
+def _warn_old_os9_handler(path: Path) -> None:
+    """Warn on stderr when a driver given with --driver is os9-rbf-handler
+    from before release 1.1. It is used anyway: --driver is the way to run
+    the handler one is working on. A file that cannot be read is left to
+    the mount or format to report."""
+    try:
+        data = path.read_bytes()
+    except OSError:
+        return
+    problem = driver_resolver.old_os9_handler(driver_resolver.find_version(data))
+    if problem is not None:
+        from .rbf_image import RELEASES_URL
+        print(f"Warning: {path}: {problem}. With it, OS-9 volumes may be "
+              f"misread or formatted as the wrong type. Releases: {RELEASES_URL}",
+              file=sys.stderr)
 
 
 def _close_bridge(bridge):
