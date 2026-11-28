@@ -194,6 +194,89 @@ def test_ctrl_c_reaches_a_waiting_caller_soon(emu):
         signal.signal(signal.SIGINT, previous)
 
 
+def test_ctrl_c_anywhere_in_a_call_leaves_the_thread_usable():
+    """A KeyboardInterrupt at any point of call() leaves the next call working.
+
+    Python runs a SIGINT handler only between bytecodes, at function entries
+    among them. A trace function raises KeyboardInterrupt at each of those
+    points of a call in turn, so every place a Ctrl+C can land is covered
+    without depending on a signal's timing. A Ctrl+C inside a queue.Queue
+    put() left the queue's lock held or the thread's wakeup lost (#483).
+    """
+    import sys
+
+    # On Python 3.11 and 3.12, Thread.is_alive() runs _wait_for_tstate_lock(),
+    # whose own exception handler marks a running thread stopped. That is in
+    # threading, not in the hand-over, so the test leaves those points out.
+    skipped = set()
+    if sys.version_info < (3, 13):
+        skipped.add(threading.Thread._wait_for_tstate_lock.__code__)
+
+    def trial(k):
+        """Raise at the k-th point; return where, or None if the call had fewer."""
+        emu = EmuThread(name="test-emu")
+        emu.start()
+        state = {"armed": False, "count": 0, "where": None}
+
+        def trace(frame, event, arg):
+            if not state["armed"]:
+                if event != "call" or frame.f_code is not EmuThread.call.__code__:
+                    return None
+                state["armed"] = True
+            if state["where"] is not None:
+                return None
+            # opcode events need f_trace set first on Python 3.12+
+            frame.f_trace = trace
+            frame.f_trace_lines = False
+            frame.f_trace_opcodes = True
+            if event in ("call", "opcode") and frame.f_code not in skipped:
+                state["count"] += 1
+                if state["count"] == k:
+                    code = frame.f_code
+                    state["where"] = f"{code.co_name} line {frame.f_lineno}"
+                    raise KeyboardInterrupt
+            return trace
+
+        previous = sys.gettrace()
+        sys.settrace(trace)
+        try:
+            assert emu.call(int, "1") == 1
+        except KeyboardInterrupt:
+            assert state["where"] is not None
+        finally:
+            sys.settrace(previous)
+        # On another thread, so that a call that hangs fails the test
+        # instead of hanging it
+        follow = []
+
+        def follow_up():
+            try:
+                follow.append(emu.call(int, "2"))
+            except Exception as exc:
+                follow.append(exc)
+
+        helper = threading.Thread(target=follow_up, daemon=True)
+        helper.start()
+        helper.join(5)
+        assert follow == [2], (
+            f"after a Ctrl+C at {k}, {state['where']}, the next call gave "
+            f"{follow or 'nothing: it hung'}")
+        # only once the next call worked: with the queue's lock held by this
+        # thread, stop() would hang as well
+        emu.stop()
+        assert not emu.alive
+        return state["where"]
+
+    for k in range(1, 1000):
+        if trial(k) is None:
+            break
+    else:
+        pytest.fail("call() has more points than the test covers")
+    # every point of the call was covered, opcodes and not just function
+    # entries (call() alone has about 50)
+    assert k > 50
+
+
 def test_idle_hook_waits_while_calls_are_queued(emu):
     """With calls queued the hook runs only once its own delay has passed."""
     ticks = []
