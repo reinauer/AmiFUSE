@@ -23,6 +23,11 @@ lock's acquire() is one call that a signal interrupts cleanly. An Event
 waits in Condition.wait(), and a Ctrl+C that lands just after a slice
 times out, while it takes its lock back, turns into "RuntimeError:
 release unlocked lock" instead of KeyboardInterrupt.
+
+The call is handed over through a SimpleQueue for the same reason: its
+put() is one C call. queue.Queue.put() is Python code that holds the
+queue's lock across bytecodes, and a Ctrl+C that lands there leaves the
+lock held or the thread's wakeup lost, so the next call hangs.
 """
 
 import functools
@@ -46,7 +51,7 @@ class EmuThread:
     WAIT_SLICE = 0.1
 
     def __init__(self, name: str = "amifuse-emu"):
-        self._queue: "queue.Queue" = queue.Queue()
+        self._queue: "queue.SimpleQueue" = queue.SimpleQueue()
         self._thread = threading.Thread(target=self._loop, name=name, daemon=True)
         self._idle: Optional[Callable[[], Optional[float]]] = None
         self._idle_lock = threading.Lock()
