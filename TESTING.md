@@ -7,7 +7,8 @@ physical-disk support, partition range locks, and scheduler changes
 AmiFUSE needs.
 
 The installed-wheel CI job checks ordinary-image commands with the
-declared versions `amitools[vamos]==0.9.1` and `machine68k==0.5.2`. It
+declared `amitools[vamos]==0.9.1` and with `machine68k==0.5.2`, the
+lowest release the declared `machine68k>=0.5.2` allows. It
 installs the AmiFUSE wheel with dependency resolution enabled, checks the
 resulting dependencies, and exercises the installed package outside the
 checkout.
@@ -498,7 +499,7 @@ The CI workflow (`.github/workflows/ci.yml`) runs five jobs:
 
 | Job | Platforms | Python | What |
 |-----|-----------|--------|------|
-| `package-smoke` | Linux, macOS, Windows | 3.11–3.15 | Builds the sdist and the wheel, installs the wheel with the declared minimum amitools release and checks it from outside the checkout |
+| `package-smoke` | Linux, macOS, Windows | 3.11–3.15 | Builds the sdist and the wheel, installs the wheel with the amitools release it declares and checks it from outside the checkout |
 | `unit-tests` | Linux, macOS, Windows | 3.11–3.15 | `pytest tests/unit/` |
 | `integration-tests` | Linux, macOS, Windows | 3.13 | `pytest tests/integration/` with external fixtures |
 | `tools-smoke` | Linux, macOS, Windows | 3.13 | `amifuse_matrix.py` + `image_format_smoke.py` |
