@@ -225,13 +225,16 @@ def test_ctrl_c_reaches_a_waiting_caller_soon(emu):
 
 
 def test_ctrl_c_anywhere_in_a_call_leaves_the_thread_usable():
-    """A KeyboardInterrupt at any point of call() leaves the next call working.
+    """A KeyboardInterrupt anywhere in the hand-over leaves the next call working.
 
-    Python runs a SIGINT handler only between bytecodes, at function entries
-    among them. A trace function raises KeyboardInterrupt at each of those
-    points of a call in turn, so every place a Ctrl+C can land is covered
-    without depending on a signal's timing. A Ctrl+C inside a queue.Queue
-    put() left the queue's lock held or the thread's wakeup lost (#483).
+    A trace function raises KeyboardInterrupt at each function entry and
+    each bytecode of a call in turn, so every point of the hand-over where
+    a Ctrl+C can be handled is covered (on 3.11 and 3.12 with the exception
+    below) without depending on a signal's timing. The call is answered
+    within the first wait slice, so the wait loop's body is not reached;
+    test_ctrl_c_reaches_a_waiting_caller_soon covers the wait. A Ctrl+C
+    inside a queue.Queue put() left the queue's lock held or the thread's
+    wakeup lost (#483).
     """
     import sys
 
@@ -255,7 +258,8 @@ def test_ctrl_c_anywhere_in_a_call_leaves_the_thread_usable():
                 state["armed"] = True
             if state["where"] is not None:
                 return None
-            # opcode events need f_trace set first on Python 3.12+
+            # on 3.13+ opcode events need f_trace set first; on 3.12 they
+            # start at the next sys.settrace(), which each trial calls
             frame.f_trace = trace
             frame.f_trace_lines = False
             frame.f_trace_opcodes = True
@@ -302,8 +306,8 @@ def test_ctrl_c_anywhere_in_a_call_leaves_the_thread_usable():
             break
     else:
         pytest.fail("call() has more points than the test covers")
-    # every point of the call was covered, opcodes and not just function
-    # entries (call() alone has about 50)
+    # the trials got past the call's last point, and counted its opcodes,
+    # not just function entries (call() alone has about 50)
     assert k > 50
 
 
