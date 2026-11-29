@@ -230,21 +230,14 @@ def test_ctrl_c_anywhere_in_a_call_leaves_the_thread_usable():
 
     A trace function raises KeyboardInterrupt at each function entry and
     each bytecode of a call in turn, so every point of the hand-over where
-    a Ctrl+C can be handled is covered (on 3.11 and 3.12 with the exception
-    below) without depending on a signal's timing. The call is answered
-    within the first wait slice, so the wait loop's body is not reached;
-    test_ctrl_c_reaches_a_waiting_caller_soon covers the wait. A Ctrl+C
-    inside a queue.Queue put() left the queue's lock held or the thread's
-    wakeup lost (#483).
+    a Ctrl+C can be handled is covered without depending on a signal's
+    timing. The call is answered within the first wait slice, so the wait
+    loop's body is not reached; test_ctrl_c_reaches_a_waiting_caller_soon
+    covers the wait. A Ctrl+C inside a queue.Queue put() left the queue's
+    lock held or the thread's wakeup lost (#483). On Python 3.11 and 3.12
+    one inside Thread.is_alive(), which call() asked, marked the running
+    thread stopped, and the next call failed (#488).
     """
-    import sys
-
-    # On Python 3.11 and 3.12, Thread.is_alive() runs _wait_for_tstate_lock(),
-    # whose own exception handler marks a running thread stopped. That is in
-    # threading, not in the hand-over, so the test leaves those points out.
-    skipped = set()
-    if sys.version_info < (3, 13):
-        skipped.add(threading.Thread._wait_for_tstate_lock.__code__)
 
     def trial(k):
         """Raise at the k-th point; return where, or None if the call had fewer."""
@@ -264,7 +257,7 @@ def test_ctrl_c_anywhere_in_a_call_leaves_the_thread_usable():
             frame.f_trace = trace
             frame.f_trace_lines = False
             frame.f_trace_opcodes = True
-            if event in ("call", "opcode") and frame.f_code not in skipped:
+            if event in ("call", "opcode"):
                 state["count"] += 1
                 if state["count"] == k:
                     code = frame.f_code
