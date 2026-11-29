@@ -5100,15 +5100,20 @@ class AmigaFuseFS(_FuseOperations):
                 target = targets.pop()
                 self._log_op("rename", old, f"renamed open object: {target}")
                 old = target
+            elif matches:
+                self._log_op("rename", old, "open objects opened as it, not "
+                             f"followed: {sorted(map(str, targets))} moved={moved}")
         # Two spellings of one name reach here equal: to rename(2) that is
         # one file, which stays as it is, and a handler may call it taken.
         if old == new:
+            self._log_op("rename", old, "same name: nothing to rename")
             self.getattr(old)
             return 0
         old = self._state_path(old)
         # The new name keeps its own spelling: a rename can change the case.
         new = self._state_path(dst_dir).rstrip("/") + "/" + dst_name
         res1, res2 = self._rename_object(old, new)
+        self._log_op("rename", old, f"to {new}: res1={res1} res2={res2}")
         # AmigaDOS renames onto no existing name, while rename(2) replaces
         # one, and editors save by renaming a new file over the old one.
         # Handlers match names case-insensitively, so two paths that differ
