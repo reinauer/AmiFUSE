@@ -75,6 +75,36 @@ def test_idle_hook_runs_while_no_call_is_pending(emu):
     assert len(ticks) == count
 
 
+def test_idle_hook_waits_its_time_when_a_wait_ends_early(emu):
+    """A timed wait on the queue can end early (Windows); the thread waits out the rest."""
+    real = emu._queue
+
+    class EarlyQueue:
+        def get(self, timeout=None):
+            # ends at a tenth of the time asked
+            return real.get(timeout=None if timeout is None else timeout / 10)
+
+        def __getattr__(self, name):
+            return getattr(real, name)
+
+    ticks = []
+
+    def idle():
+        ticks.append(time.monotonic())
+        return 0.05
+
+    emu._queue = EarlyQueue()
+    emu.set_idle(idle)
+    deadline = time.monotonic() + 10
+    while len(ticks) < 3 and time.monotonic() < deadline:
+        time.sleep(0.01)
+    emu.set_idle(None)
+    emu.call(lambda: None)
+    assert len(ticks) >= 3
+    gaps = [b - a for a, b in zip(ticks, ticks[1:])]
+    assert min(gaps) >= 0.045
+
+
 def test_idle_hook_returning_none_waits_for_a_call(emu):
     ticks = []
 
