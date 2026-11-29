@@ -319,7 +319,9 @@ def test_ctrl_c_after_any_c_call_in_set_idle_leaves_the_thread_usable():
     """
     mon = sys.monitoring
     code = EmuThread.set_idle.__code__
-    tool = next(i for i in range(6) if mon.get_tool(i) is None)
+    tool = next((i for i in range(6) if mon.get_tool(i) is None), None)
+    if tool is None:
+        pytest.skip("no free sys.monitoring tool id")
 
     def trial(k):
         """Raise after the k-th C call; return which, or None if there were fewer."""
@@ -414,6 +416,35 @@ def test_idle_hook_waits_while_calls_are_queued(emu):
     time.sleep(0.05)
     # once after the last call, not after each of the six
     assert ticks == [1, 1]
+
+
+def test_a_call_queued_after_set_idle_none_runs_with_no_hook(emu):
+    """From another thread, set_idle(None) takes effect before the calls queued after it."""
+    log = []
+    running = threading.Event()
+    gate = threading.Event()
+
+    def idle():
+        log.append("hook")
+        running.set()
+        gate.wait(5)  # holds the thread while the rest is queued
+        return 0  # due again at once, should it run again
+
+    emu.set_idle(idle)
+    assert running.wait(2)
+    emu.set_idle(None)
+    caller = threading.Thread(target=lambda: emu.call(lambda: log.append(("call", emu._idle))))
+    caller.start()
+    deadline = time.monotonic() + 2
+    while emu._queue.qsize() < 2 and time.monotonic() < deadline:
+        time.sleep(0.01)
+    assert emu._queue.qsize() == 2
+    gate.set()
+    caller.join(3)
+    emu.call(lambda: None)
+    # the hook did not run again once set_idle(None) was taken, and the
+    # call after it found no hook
+    assert log == ["hook", ("call", None)]
 
 
 def test_stop_from_the_thread_ends_it_after_the_call():

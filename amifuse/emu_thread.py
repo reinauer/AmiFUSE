@@ -77,7 +77,7 @@ class EmuThread:
         # When the idle hook asked to run again; -inf runs it next.
         self._idle_due = -math.inf
         self._stopped = False
-        # From start() until the loop ends
+        # From start() until the loop ends.
         self._running = False
 
     def start(self):
@@ -87,7 +87,12 @@ class EmuThread:
         try:
             self._thread.start()
         except BaseException:
-            if self._thread.ident is None:  # it has not begun to run
+            if self._thread.ident is None:
+                # Not started, or start() was interrupted waiting for it,
+                # and it may run without its ident set yet. Clearing the
+                # flag for a running thread is harmless: nothing uses an
+                # EmuThread whose start() failed (HandlerBridge.__init__
+                # calls start() outside its try:).
                 self._running = False
             raise
 
