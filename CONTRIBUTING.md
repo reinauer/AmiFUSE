@@ -67,12 +67,12 @@ The fixture directory should contain:
 The workflow (`.github/workflows/ci.yml`) has five jobs, each run on
 Linux, macOS, and Windows:
 
-- **Installed wheel** -- Python 3.13. Builds the sdist, then the wheel
-  from it, and installs the wheel with the declared minimum amitools
-  release. Checks that both carry `LICENSE`, and checks the installed
+- **Installed wheel** -- Python 3.11--3.15. Builds the sdist, then the
+  wheel from it, and installs the wheel with the amitools release it
+  declares. Checks that both carry `LICENSE`, and checks the installed
   package from outside the checkout, including the bundled
   FastFileSystem.
-- **Unit tests** -- Python 3.11--3.13. No external dependencies.
+- **Unit tests** -- Python 3.11--3.15. No external dependencies.
 - **Integration tests** -- Python 3.13. Clones AmiFUSE-testing for
   fixtures, at the commit `AMIFUSE_TESTING_SHA` in `ci.yml` pins.
   Exercises the full m68k emulation stack.
