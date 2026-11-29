@@ -61,6 +61,7 @@ from amitools.vamos.lib.TimerDevice import (  # type: ignore
 from amitools.vamos.libstructs.exec_ import (  # type: ignore
     IORequestStruct,
     MessageStruct,
+    MsgPortFlags,
     MsgPortStruct,
     NodeStruct,
     NodeType,
@@ -98,6 +99,7 @@ _IO_ERROR = IORequestStruct.sdef.find_field_def_by_name("io_Error").offset
 _TR_SECS = _IO_ERROR + 1
 assert _TR_SECS == 32
 _TR_MICRO = _TR_SECS + 4
+_MP_FLAGS = MsgPortStruct.sdef.find_field_def_by_name("mp_Flags").offset
 _MP_SIGBIT = MsgPortStruct.sdef.find_field_def_by_name("mp_SigBit").offset
 _MP_SIGTASK = MsgPortStruct.sdef.find_field_def_by_name("mp_SigTask").offset
 _MP_MSGLIST = MsgPortStruct.sdef.find_field_def_by_name("mp_MsgList").offset
@@ -364,8 +366,13 @@ class AmiFuseTimerDevice(TimerDevice):
         Registers the reply port with the port manager, so that WaitIO,
         which acts only on registered ports, removes the reply again.
         Like SendIO, it skips the linking and the signal where the port
-        cannot be read or written. Returns (task, signal bits) for the task
-        it signalled; with signal False it signals none.
+        cannot be read or written. The port's owner learns of the reply as
+        HandlerLauncher._signal_port() tells it of a packet, and as exec's
+        ReplyMsg() does by mp_Flags (#484): a PA_SIGNAL port's task gets
+        the port's signal, a PA_SOFTINT port's mp_SoftInt runs through
+        ExecLibrary.notify_port(), and a PA_IGNORE port gets nothing.
+        Returns (task, signal bits) for the task it signalled; with signal
+        False it tells no one.
         """
         mem.w8(io + _IO_FLAGS, mem.r8(io + _IO_FLAGS) | IOF_QUICK)
         mem.w8(io + _LN_TYPE, NodeType.NT_REPLYMSG)
@@ -386,11 +393,16 @@ class AmiFuseTimerDevice(TimerDevice):
         if not signal:
             return 0, 0
         try:
+            flags = mem.r8(reply_port + _MP_FLAGS)
             sigbit = mem.r8(reply_port + _MP_SIGBIT)
             task = mem.r32(reply_port + _MP_SIGTASK)
         except Exception:
             return 0, 0
-        if not (0 <= sigbit < 32) or task == 0:
+        if flags == MsgPortFlags.PA_SOFTINT:
+            # mp_SoftInt shares mp_SigTask's storage: no task to signal.
+            self._exec.notify_port(reply_port)
+            return 0, 0
+        if flags != MsgPortFlags.PA_SIGNAL or not (0 <= sigbit < 32) or task == 0:
             return 0, 0
         self._exec.signal(task, 1 << sigbit)
         return task, 1 << sigbit
