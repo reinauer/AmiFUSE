@@ -117,7 +117,7 @@ class EmuThread:
         try:
             while True:
                 try:
-                    item = self._queue.get(timeout=timeout)
+                    item = self._get(timeout)
                 except queue.Empty:
                     item = None
                 if item is _Done:
@@ -147,6 +147,25 @@ class EmuThread:
         finally:
             # whatever ended the thread: the calls still queued fail
             self._fail_queued()
+
+    def _get(self, timeout: Optional[float]):
+        """The next item, waiting up to timeout seconds (None: no limit).
+
+        Raises queue.Empty once the time is up. SimpleQueue's timed get()
+        can give up before time.monotonic() has advanced by its timeout (on
+        Windows); this waits out the rest, as Queue.get() did, so that the
+        idle hook runs no sooner than it asked.
+        """
+        if timeout is None:
+            return self._queue.get()
+        deadline = time.monotonic() + timeout
+        while True:
+            try:
+                return self._queue.get(timeout=timeout)
+            except queue.Empty:
+                timeout = deadline - time.monotonic()
+                if timeout <= 0:
+                    raise
 
     @staticmethod
     def _serve(item):
