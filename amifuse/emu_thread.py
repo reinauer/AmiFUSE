@@ -33,6 +33,11 @@ A new idle hook goes over the same queue, and only the thread itself
 sets it, so that no lock is taken on a caller's side. On Python 3.14 a
 Ctrl+C handled just after "with lock:" has taken a lock raises before
 the with statement protects the block, and leaves the lock held.
+
+Whether the thread runs is a flag of its own, not Thread.is_alive(). On
+Python 3.11 and 3.12 is_alive() and join() run Python code whose own
+exception handler, on a Ctrl+C, marks a running thread stopped
+(python/cpython#90882).
 """
 
 import functools
@@ -72,9 +77,19 @@ class EmuThread:
         # When the idle hook asked to run again; -inf runs it next.
         self._idle_due = -math.inf
         self._stopped = False
+        # From start() until the loop ends
+        self._running = False
 
     def start(self):
-        self._thread.start()
+        if self._thread.ident is None:  # not started before
+            # set first, so that a call made as soon as start() returns finds it
+            self._running = True
+        try:
+            self._thread.start()
+        except BaseException:
+            if self._thread.ident is None:  # it has not begun to run
+                self._running = False
+            raise
 
     @property
     def owns_current_thread(self) -> bool:
@@ -82,7 +97,7 @@ class EmuThread:
 
     @property
     def alive(self) -> bool:
-        return self._thread.is_alive()
+        return self._running
 
     def call(self, fn: Callable, *args, **kwargs) -> Any:
         """Run fn(*args, **kwargs) on the thread and return its result.
@@ -93,7 +108,7 @@ class EmuThread:
         """
         if self.owns_current_thread:
             return fn(*args, **kwargs)
-        if self._stopped or not self._thread.is_alive():
+        if self._stopped or not self._running:
             raise RuntimeError("the emulation thread has stopped")
         # held until the thread has put the result in box
         done = threading.Lock()
@@ -101,7 +116,7 @@ class EmuThread:
         box: list = []
         self._queue.put((fn, args, kwargs, done, box))
         while not done.acquire(timeout=self.WAIT_SLICE):
-            if not self._thread.is_alive() and not box:
+            if not self._running and not box:
                 raise RuntimeError("the emulation thread has stopped")
         ok, value = box[0]
         if ok:
@@ -132,7 +147,10 @@ class EmuThread:
         """
         self._stopped = True
         self._queue.put(_Done)
-        if not self.owns_current_thread and self._thread.is_alive():
+        if not self.owns_current_thread and self._running:
+            # On Python 3.11 and 3.12 a Ctrl+C inside join() can mark the
+            # Thread stopped while it runs. _running stays right, but a
+            # later stop() returns without waiting, as if join() timed out.
             self._thread.join(timeout)
 
     def _loop(self):
@@ -168,7 +186,9 @@ class EmuThread:
                     math.inf if timeout is None else time.monotonic() + timeout
                 )
         finally:
-            # whatever ended the thread: the calls still queued fail
+            # whatever ended the thread: callers see it stopped, and the
+            # calls still queued fail
+            self._running = False
             self._fail_queued()
 
     def _get(self, timeout: Optional[float]):
