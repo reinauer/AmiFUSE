@@ -26,6 +26,7 @@ TR_ADDREQUEST = 9
 TR_GETSYSTIME = 11
 UNIT_MICROHZ, UNIT_VBLANK, UNIT_ECLOCK, UNIT_WAITUNTIL = 0, 1, 2, 3
 NT_MESSAGE, NT_REPLYMSG = 5, 7
+PA_SIGNAL, PA_SOFTINT, PA_IGNORE = 0, 1, 2  # mp_Flags
 _TC_SIGRECVD = 26      # struct Task's tc_SigRecvd
 
 
@@ -343,6 +344,38 @@ class TestTimerDevice:
         assert timer.device.deliveries == 2
         assert timer.exec.port_mgr.ports[bad].queue == [IO]
         assert _m68k_list(timer.mem) == [IO2]
+
+    @pytest.mark.parametrize("via", ["deliver", "AbortIO"])
+    @pytest.mark.parametrize("flags", [PA_SIGNAL, PA_SOFTINT, PA_IGNORE])
+    def test_reply_tells_the_port_as_replymsg_does(self, timer, flags, via):
+        """A reply tells the port's owner by its mp_Flags (#484).
+
+        As exec's ReplyMsg(): a PA_SIGNAL port's task gets the port's
+        signal, a PA_SOFTINT port's mp_SoftInt runs and no task is
+        signalled, and a PA_IGNORE port gets neither. The reply is on the
+        port in every case.
+        """
+        softint = PORT + 16  # mp_SoftInt shares mp_SigTask's storage
+        caused = []
+        timer.exec.ctx = SimpleNamespace(mem=timer.mem)
+        timer.exec.soft_int = SimpleNamespace(cause=caused.append)
+        timer.mem.w8(PORT + 14, flags)  # mp_Flags
+        if flags == PA_SOFTINT:
+            timer.mem.w32(PORT + 16, softint)
+        timer.send(micro=100_000)
+        if via == "deliver":
+            timer.clock.now = 101.0
+            signalled = {TASK: 1 << SIGBIT} if flags == PA_SIGNAL else {}
+            assert timer.device.deliver() == signalled
+            assert timer.device.deliveries == 1
+        else:
+            assert timer.exec.AbortIO(timer.ctx, IO) == 0
+        expected = [(TASK, 1 << SIGBIT)] if flags == PA_SIGNAL else []
+        assert timer.exec.signals_sent == expected
+        assert caused == ([softint] if flags == PA_SOFTINT else [])
+        assert timer.exec.port_mgr.ports[PORT].queue == [IO]
+        assert _m68k_list(timer.mem) == [IO]
+        assert timer.mem.r8(IO + 8) == NT_REPLYMSG
 
     def test_unreadable_request_does_not_stop_the_others(self, timer):
         """A request whose memory is gone is dropped; the rest are replied."""
