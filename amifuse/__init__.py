@@ -11,7 +11,7 @@ try:
 except Exception:
     # Fallback when package metadata is unavailable (running from a source
     # tree without an installed distribution).
-    __version__ = "v1.0.0"
+    __version__ = "v1.0.1"
 
 
 def _ensure_repo_on_path() -> None:

@@ -1,5 +1,6 @@
 """The emulation thread: calls handed over, exceptions back, an idle hook."""
 
+import sys
 import threading
 import time
 
@@ -73,6 +74,36 @@ def test_idle_hook_runs_while_no_call_is_pending(emu):
     time.sleep(0.1)
     # none after the hook is taken away
     assert len(ticks) == count
+
+
+def test_idle_hook_waits_its_time_when_a_wait_ends_early(emu):
+    """A timed wait on the queue can end early (Windows); the thread waits out the rest."""
+    real = emu._queue
+
+    class EarlyQueue:
+        def get(self, timeout=None):
+            # ends at a tenth of the time asked
+            return real.get(timeout=None if timeout is None else timeout / 10)
+
+        def __getattr__(self, name):
+            return getattr(real, name)
+
+    ticks = []
+
+    def idle():
+        ticks.append(time.monotonic())
+        return 0.05
+
+    emu._queue = EarlyQueue()
+    emu.set_idle(idle)
+    deadline = time.monotonic() + 10
+    while len(ticks) < 3 and time.monotonic() < deadline:
+        time.sleep(0.01)
+    emu.set_idle(None)
+    emu.call(lambda: None)
+    assert len(ticks) >= 3
+    gaps = [b - a for a, b in zip(ticks, ticks[1:])]
+    assert min(gaps) >= 0.045
 
 
 def test_idle_hook_returning_none_waits_for_a_call(emu):
@@ -194,6 +225,165 @@ def test_ctrl_c_reaches_a_waiting_caller_soon(emu):
         signal.signal(signal.SIGINT, previous)
 
 
+def test_ctrl_c_anywhere_in_a_call_leaves_the_thread_usable():
+    """A KeyboardInterrupt anywhere in the hand-over leaves the next call working.
+
+    A trace function raises KeyboardInterrupt at each function entry and
+    each bytecode of a call in turn, so every point of the hand-over where
+    a Ctrl+C can be handled is covered without depending on a signal's
+    timing. The call is answered within the first wait slice, so the wait
+    loop's body is not reached; test_ctrl_c_reaches_a_waiting_caller_soon
+    covers the wait. A Ctrl+C inside a queue.Queue put() left the queue's
+    lock held or the thread's wakeup lost (#483). On Python 3.11 and 3.12
+    one inside Thread.is_alive(), which call() asked, marked the running
+    thread stopped, and the next call failed (#488).
+    """
+
+    def trial(k):
+        """Raise at the k-th point; return where, or None if the call had fewer."""
+        emu = EmuThread(name="test-emu")
+        emu.start()
+        state = {"armed": False, "count": 0, "where": None}
+
+        def trace(frame, event, arg):
+            if not state["armed"]:
+                if event != "call" or frame.f_code is not EmuThread.call.__code__:
+                    return None
+                state["armed"] = True
+            if state["where"] is not None:
+                return None
+            # on 3.13+ opcode events need f_trace set first; on 3.12 they
+            # start at the next sys.settrace(), which each trial calls
+            frame.f_trace = trace
+            frame.f_trace_lines = False
+            frame.f_trace_opcodes = True
+            if event in ("call", "opcode"):
+                state["count"] += 1
+                if state["count"] == k:
+                    code = frame.f_code
+                    state["where"] = f"{code.co_name} line {frame.f_lineno}"
+                    raise KeyboardInterrupt
+            return trace
+
+        previous = sys.gettrace()
+        sys.settrace(trace)
+        try:
+            assert emu.call(int, "1") == 1
+        except KeyboardInterrupt:
+            assert state["where"] is not None
+        finally:
+            sys.settrace(previous)
+        # On another thread, so that a call that hangs fails the test
+        # instead of hanging it
+        follow = []
+
+        def follow_up():
+            try:
+                follow.append(emu.call(int, "2"))
+            except Exception as exc:
+                follow.append(exc)
+
+        helper = threading.Thread(target=follow_up, daemon=True)
+        helper.start()
+        helper.join(5)
+        assert follow == [2], (
+            f"after a Ctrl+C at {k}, {state['where']}, the next call gave "
+            f"{follow or 'nothing: it hung'}")
+        # only once the next call worked: with the queue's lock held by this
+        # thread, stop() would hang as well
+        emu.stop()
+        assert not emu.alive
+        return state["where"]
+
+    for k in range(1, 1000):
+        if trial(k) is None:
+            break
+    else:
+        pytest.fail("call() has more points than the test covers")
+    # the trials got past the call's last point, and counted its opcodes,
+    # not just function entries (call() alone has about 50)
+    assert k > 50
+
+
+@pytest.mark.skipif(sys.version_info < (3, 12), reason="needs sys.monitoring")
+def test_ctrl_c_after_any_c_call_in_set_idle_leaves_the_thread_usable():
+    """A KeyboardInterrupt as any C call in set_idle() returns leaves the thread usable.
+
+    A Ctrl+C is handled as a C call returns; on Python 3.14 that includes
+    a lock's __enter__ in "with lock:", before the with statement protects
+    its block. A sys.monitoring C_RETURN callback raises KeyboardInterrupt
+    there, after each C call set_idle() makes in turn. A trace function
+    cannot: it raises at the next bytecode, inside the protected block. A
+    Ctrl+C just after set_idle() took its own lock left the lock held, and
+    the thread stopped answering (#487).
+    """
+    mon = sys.monitoring
+    code = EmuThread.set_idle.__code__
+    tool = next((i for i in range(6) if mon.get_tool(i) is None), None)
+    if tool is None:
+        pytest.skip("no free sys.monitoring tool id")
+
+    def trial(k):
+        """Raise after the k-th C call; return which, or None if there were fewer."""
+        emu = EmuThread(name="test-emu")
+        emu.start()
+        state = {"count": 0, "where": None}
+
+        def on_c_return(c, offset, fn, arg0):
+            if state["where"] is None:
+                state["count"] += 1
+                if state["count"] == k:
+                    state["where"] = getattr(fn, "__qualname__", repr(fn))
+                    raise KeyboardInterrupt
+
+        mon.use_tool_id(tool, "test_emu_thread")
+        try:
+            mon.register_callback(tool, mon.events.CALL, lambda *args: None)
+            mon.register_callback(tool, mon.events.C_RETURN, on_c_return)
+            mon.set_local_events(
+                tool, code, mon.events.CALL | mon.events.C_RETURN | mon.events.C_RAISE)
+            try:
+                emu.set_idle(None)  # what HandlerBridge.close() does first
+            except KeyboardInterrupt:
+                assert state["where"] is not None
+        finally:
+            mon.set_local_events(tool, code, 0)
+            mon.register_callback(tool, mon.events.CALL, None)
+            mon.register_callback(tool, mon.events.C_RETURN, None)
+            mon.free_tool_id(tool)
+        follow = []
+
+        def follow_up():
+            try:
+                follow.append(emu.call(int, "2"))
+                follow.append(emu.call(int, "3"))
+                emu.set_idle(None)
+                follow.append(emu.call(int, "4"))
+            except Exception as exc:
+                follow.append(exc)
+
+        helper = threading.Thread(target=follow_up, daemon=True)
+        helper.start()
+        helper.join(5)
+        assert follow == [2, 3, 4], (
+            f"after a Ctrl+C at {k}, {state['where']}, the calls that "
+            f"followed gave {follow} where [2, 3, 4] was due: one hung")
+        emu.stop()
+        assert not emu.alive
+        return state["where"]
+
+    covered = []
+    for k in range(1, 100):
+        where = trial(k)
+        if where is None:
+            break
+        covered.append(where)
+    else:
+        pytest.fail("set_idle() makes more C calls than the test covers")
+    # it raised after the queue's put(), the hand-over itself
+    assert "SimpleQueue.put" in covered, covered
+
+
 def test_idle_hook_waits_while_calls_are_queued(emu):
     """With calls queued the hook runs only once its own delay has passed."""
     ticks = []
@@ -226,6 +416,35 @@ def test_idle_hook_waits_while_calls_are_queued(emu):
     time.sleep(0.05)
     # once after the last call, not after each of the six
     assert ticks == [1, 1]
+
+
+def test_a_call_queued_after_set_idle_none_runs_with_no_hook(emu):
+    """From another thread, set_idle(None) takes effect before the calls queued after it."""
+    log = []
+    running = threading.Event()
+    gate = threading.Event()
+
+    def idle():
+        log.append("hook")
+        running.set()
+        gate.wait(5)  # holds the thread while the rest is queued
+        return 0  # due again at once, should it run again
+
+    emu.set_idle(idle)
+    assert running.wait(2)
+    emu.set_idle(None)
+    caller = threading.Thread(target=lambda: emu.call(lambda: log.append(("call", emu._idle))))
+    caller.start()
+    deadline = time.monotonic() + 2
+    while emu._queue.qsize() < 2 and time.monotonic() < deadline:
+        time.sleep(0.01)
+    assert emu._queue.qsize() == 2
+    gate.set()
+    caller.join(3)
+    emu.call(lambda: None)
+    # the hook did not run again once set_idle(None) was taken, and the
+    # call after it found no hook
+    assert log == ["hook", ("call", None)]
 
 
 def test_stop_from_the_thread_ends_it_after_the_call():

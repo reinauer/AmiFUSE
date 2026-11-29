@@ -18,8 +18,10 @@ env:
   # The amitools the test jobs install, as a pip requirement. A branch that
   # needs unreleased amitools changes can point it at a git ref, such as
   # "amitools[vamos] @ git+https://github.com/cnvogelg/amitools.git@<sha>".
-  # The installed-wheel job checks the declared minimum release instead.
-  AMITOOLS_SPEC: "amitools[vamos]"
+  # The installed-wheel job instead installs the release the wheel itself
+  # requires, so its version check has to change together with the amitools
+  # pin in pyproject.toml.
+  AMITOOLS_SPEC: "amitools[vamos]==0.9.1"
 
 jobs:
   package-smoke:
@@ -35,12 +37,12 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: ${{ matrix.python-version }}
-      - name: Build and install with the declared minimum amitools release
+      - name: Build and install with the declared amitools release
         run: |
           python -m pip install build
           # As the release does: the sdist, then the wheel built from it.
           python -m build
-          python -c "import glob, subprocess, sys; subprocess.check_call([sys.executable, '-m', 'pip', 'install', glob.glob('dist/*.whl')[0], 'amitools==0.9.1', 'machine68k==0.5.2'])"
+          python -c "import glob, subprocess, sys; subprocess.check_call([sys.executable, '-m', 'pip', 'install', glob.glob('dist/*.whl')[0], 'machine68k==0.5.2'])"
           python -m pip check
       - name: Check the licence text in the sdist and the wheel
         shell: python
