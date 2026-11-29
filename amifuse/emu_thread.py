@@ -28,6 +28,11 @@ The call is handed over through a SimpleQueue for the same reason: its
 put() is one C call. queue.Queue.put() is Python code that holds the
 queue's lock across bytecodes, and a Ctrl+C that lands there leaves the
 lock held or the thread's wakeup lost, so the next call hangs.
+
+A new idle hook goes over the same queue, and only the thread itself
+sets it, so that no lock is taken on a caller's side. On Python 3.14 a
+Ctrl+C handled just after "with lock:" has taken a lock raises before
+the with statement protects the block, and leaves the lock held.
 """
 
 import functools
@@ -42,6 +47,15 @@ class _Done(Exception):
     """Posted to end the thread."""
 
 
+class _SetIdle:
+    """Posted to set the idle hook."""
+
+    __slots__ = ("hook",)
+
+    def __init__(self, hook):
+        self.hook = hook
+
+
 class EmuThread:
     # The longest the thread waits for a call at once; it only bounds a
     # sleep with nothing pending.
@@ -53,8 +67,8 @@ class EmuThread:
     def __init__(self, name: str = "amifuse-emu"):
         self._queue: "queue.SimpleQueue" = queue.SimpleQueue()
         self._thread = threading.Thread(target=self._loop, name=name, daemon=True)
+        # Only the thread sets the idle hook and its due time.
         self._idle: Optional[Callable[[], Optional[float]]] = None
-        self._idle_lock = threading.Lock()
         # When the idle hook asked to run again; -inf runs it next.
         self._idle_due = -math.inf
         self._stopped = False
@@ -95,11 +109,20 @@ class EmuThread:
         raise value
 
     def set_idle(self, hook: Optional[Callable[[], Optional[float]]]):
-        """Set the idle hook, or None for none; wakes the thread to use it."""
-        with self._idle_lock:
-            self._idle = hook
-            self._idle_due = -math.inf
-        self._queue.put(None)
+        """Set the idle hook, or None for none; wakes the thread to use it.
+
+        From another thread the hook is queued. It replaces the old one
+        once the calls queued before it are served; the old one may run
+        until then.
+        """
+        if self.owns_current_thread:
+            self._set_idle(hook)
+        else:
+            self._queue.put(_SetIdle(hook))
+
+    def _set_idle(self, hook):
+        self._idle = hook
+        self._idle_due = -math.inf
 
     def stop(self, timeout: Optional[float] = 5.0):
         """End the thread once the calls queued so far are done.
@@ -122,11 +145,12 @@ class EmuThread:
                     item = None
                 if item is _Done:
                     return
-                if item is not None:
+                if isinstance(item, _SetIdle):
+                    self._set_idle(item.hook)
+                elif item is not None:
                     self._serve(item)
-                with self._idle_lock:
-                    hook = self._idle
-                    due = self._idle_due
+                hook = self._idle
+                due = self._idle_due
                 if hook is None:
                     timeout = None
                     continue
@@ -140,10 +164,9 @@ class EmuThread:
                     timeout = None
                 if timeout is not None:
                     timeout = min(max(timeout, 0.0), self.MAX_IDLE_WAIT)
-                with self._idle_lock:
-                    self._idle_due = (
-                        math.inf if timeout is None else time.monotonic() + timeout
-                    )
+                self._idle_due = (
+                    math.inf if timeout is None else time.monotonic() + timeout
+                )
         finally:
             # whatever ended the thread: the calls still queued fail
             self._fail_queued()
@@ -182,7 +205,7 @@ class EmuThread:
                 item = self._queue.get_nowait()
             except queue.Empty:
                 return
-            if item is None or item is _Done:
+            if item is _Done or isinstance(item, _SetIdle):
                 continue
             _, _, _, done, box = item
             box.append((False, RuntimeError("the emulation thread has stopped")))

@@ -1,5 +1,6 @@
 """The emulation thread: calls handed over, exceptions back, an idle hook."""
 
+import sys
 import threading
 import time
 
@@ -309,6 +310,83 @@ def test_ctrl_c_anywhere_in_a_call_leaves_the_thread_usable():
     # the trials got past the call's last point, and counted its opcodes,
     # not just function entries (call() alone has about 50)
     assert k > 50
+
+
+@pytest.mark.skipif(sys.version_info < (3, 12), reason="needs sys.monitoring")
+def test_ctrl_c_after_any_c_call_in_set_idle_leaves_the_thread_usable():
+    """A KeyboardInterrupt as any C call in set_idle() returns leaves the thread usable.
+
+    A Ctrl+C is handled as a C call returns; on Python 3.14 that includes
+    a lock's __enter__ in "with lock:", before the with statement protects
+    its block. A sys.monitoring C_RETURN callback raises KeyboardInterrupt
+    there, after each C call set_idle() makes in turn. A trace function
+    cannot: it raises at the next bytecode, inside the protected block. A
+    Ctrl+C just after set_idle() took its own lock left the lock held, and
+    the thread stopped answering (#487).
+    """
+    mon = sys.monitoring
+    code = EmuThread.set_idle.__code__
+    tool = next(i for i in range(6) if mon.get_tool(i) is None)
+
+    def trial(k):
+        """Raise after the k-th C call; return which, or None if there were fewer."""
+        emu = EmuThread(name="test-emu")
+        emu.start()
+        state = {"count": 0, "where": None}
+
+        def on_c_return(c, offset, fn, arg0):
+            if state["where"] is None:
+                state["count"] += 1
+                if state["count"] == k:
+                    state["where"] = getattr(fn, "__qualname__", repr(fn))
+                    raise KeyboardInterrupt
+
+        mon.use_tool_id(tool, "test_emu_thread")
+        try:
+            mon.register_callback(tool, mon.events.CALL, lambda *args: None)
+            mon.register_callback(tool, mon.events.C_RETURN, on_c_return)
+            mon.set_local_events(
+                tool, code, mon.events.CALL | mon.events.C_RETURN | mon.events.C_RAISE)
+            try:
+                emu.set_idle(None)  # what HandlerBridge.close() does first
+            except KeyboardInterrupt:
+                assert state["where"] is not None
+        finally:
+            mon.set_local_events(tool, code, 0)
+            mon.register_callback(tool, mon.events.CALL, None)
+            mon.register_callback(tool, mon.events.C_RETURN, None)
+            mon.free_tool_id(tool)
+        follow = []
+
+        def follow_up():
+            try:
+                follow.append(emu.call(int, "2"))
+                follow.append(emu.call(int, "3"))
+                emu.set_idle(None)
+                follow.append(emu.call(int, "4"))
+            except Exception as exc:
+                follow.append(exc)
+
+        helper = threading.Thread(target=follow_up, daemon=True)
+        helper.start()
+        helper.join(5)
+        assert follow == [2, 3, 4], (
+            f"after a Ctrl+C at {k}, {state['where']}, the calls that "
+            f"followed gave {follow} where [2, 3, 4] was due: one hung")
+        emu.stop()
+        assert not emu.alive
+        return state["where"]
+
+    covered = []
+    for k in range(1, 100):
+        where = trial(k)
+        if where is None:
+            break
+        covered.append(where)
+    else:
+        pytest.fail("set_idle() makes more C calls than the test covers")
+    # it raised after the queue's put(), the hand-over itself
+    assert "SimpleQueue.put" in covered, covered
 
 
 def test_idle_hook_waits_while_calls_are_queued(emu):
