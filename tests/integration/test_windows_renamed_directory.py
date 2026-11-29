@@ -70,7 +70,9 @@ def mounted_handler(request, mount_image, tmp_path):
                     "SmartFilesystem": "sfs.hdf"}[handler]
         image, driver = tmp_path / filename, fixtures / "drivers" / handler
         shutil.copy2(fixtures / "fixtures/readonly" / filename, image)
-    proc, root = mount_image(image, driver=driver, extra_args=["--write"])
+    # The debug log shows how a failing rename was resolved (#492).
+    proc, root = mount_image(image, driver=driver, log=True,
+                             extra_args=["--write", "--debug"])
     return handler, image, driver, proc, Path(root)
 
 

@@ -155,8 +155,40 @@ def fuse_available():
     return sys.platform
 
 
+# Mount logs of a test (mount_image(log=True)), shown when it fails.
+_MOUNT_LOGS = pytest.StashKey[list]()
+# Lines of a mount log a failure report shows, from its end.
+_MOUNT_LOG_LINES = 400
+
+
+@pytest.hookimpl(hookwrapper=True)
+def pytest_runtest_makereport(item, call):
+    """Add the mount logs of a failed test to its report."""
+    outcome = yield
+    report = outcome.get_result()
+    if not report.failed:
+        return
+    for log in item.stash.get(_MOUNT_LOGS, []):
+        try:
+            lines = log.read_text(errors="replace").splitlines()
+        except OSError as exc:
+            lines = [f"(unreadable: {exc})"]
+        shown = lines[-_MOUNT_LOG_LINES:]
+        cut = len(lines) - len(shown)
+        head = [f"({cut} earlier lines in {log})"] if cut else []
+        report.sections.append(
+            (f"mount log {log.name} ({report.when})", "\n".join(head + shown)))
+
+
+def _read_log(log) -> str:
+    try:
+        return log.read_text(errors="replace")
+    except OSError as exc:
+        return f"(unreadable: {exc})"
+
+
 @pytest.fixture
-def mount_image(fuse_available, tmp_path):
+def mount_image(fuse_available, tmp_path, request):
     """Factory fixture: mount an Amiga image and yield (process, mountpoint).
 
     Usage in test:
@@ -178,6 +210,11 @@ def mount_image(fuse_available, tmp_path):
         driver: Path      -- path to filesystem handler binary (optional)
         extra_args: list   -- additional CLI args (optional)
         timeout: float    -- mount detection timeout (default 15s)
+        log: bool          -- write the mount's stdout and stderr to a file in
+                              tmp_path instead of pipes, and show it in the
+                              report if the test fails; proc.stdout and
+                              proc.stderr are then None. Use it with
+                              --debug, whose output would fill a pipe.
     """
     # Track all mounts created by this fixture instance for teardown
     _active_mounts = []
@@ -194,7 +231,7 @@ def mount_image(fuse_available, tmp_path):
         raise RuntimeError("No available drive letters found (D: through Z:)")
 
     def _mount(image, driver=None, extra_args=None, timeout=_MOUNT_TIMEOUT,
-               mountmgr=False):
+               mountmgr=False, log=False):
         # Build mountpoint
         if sys.platform.startswith("win"):
             # Windows: use drive-letter mounts for reliable os.path.ismount()
@@ -225,16 +262,35 @@ def mount_image(fuse_available, tmp_path):
             cmd.extend(extra_args)
 
         # Launch mount process
-        proc = subprocess.Popen(
-            cmd,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-            # On Windows, CREATE_NEW_PROCESS_GROUP allows clean termination
-            creationflags=(
-                subprocess.CREATE_NEW_PROCESS_GROUP
-                if sys.platform.startswith("win") else 0
-            ),
-        )
+        log_path = None
+        if log:
+            logs = request.node.stash.setdefault(_MOUNT_LOGS, [])
+            log_path = tmp_path / f"mount-{len(logs)}.log"
+            logs.append(log_path)
+            out = open(log_path, "wb")
+        try:
+            proc = subprocess.Popen(
+                cmd,
+                stdout=out if log else subprocess.PIPE,
+                stderr=subprocess.STDOUT if log else subprocess.PIPE,
+                # A failing test reads the log while the mount runs.
+                env=dict(os.environ, PYTHONUNBUFFERED="1") if log else None,
+                # On Windows, CREATE_NEW_PROCESS_GROUP allows clean termination
+                creationflags=(
+                    subprocess.CREATE_NEW_PROCESS_GROUP
+                    if sys.platform.startswith("win") else 0
+                ),
+            )
+        finally:
+            if log:
+                out.close()  # the child has its own handle
+
+        def output() -> str:
+            if log_path is not None:
+                return f"output: {_read_log(log_path)}"
+            stdout = proc.stdout.read().decode(errors="replace")
+            stderr = proc.stderr.read().decode(errors="replace")
+            return f"stdout: {stdout}\nstderr: {stderr}"
 
         # Cache parent device ID for Unix mount detection (st_dev changes
         # when FUSE attaches).
@@ -247,11 +303,9 @@ def mount_image(fuse_available, tmp_path):
         while time.monotonic() < deadline:
             # Check if process died early (bad image, missing driver, etc.)
             if proc.poll() is not None:
-                stdout = proc.stdout.read().decode(errors="replace")
-                stderr = proc.stderr.read().decode(errors="replace")
                 raise RuntimeError(
                     f"Mount process exited early (rc={proc.returncode}).\n"
-                    f"stdout: {stdout}\nstderr: {stderr}"
+                    f"{output()}"
                 )
             # Platform-aware readiness detection:
             # - Windows: drive letter doesn't exist until WinFSP creates it,
@@ -279,11 +333,9 @@ def mount_image(fuse_available, tmp_path):
             # Clean up the failed mount attempt and capture diagnostics
             proc.kill()
             proc.wait(timeout=_PROCESS_KILL_TIMEOUT)
-            stdout = proc.stdout.read().decode(errors="replace")
-            stderr = proc.stderr.read().decode(errors="replace")
             raise RuntimeError(
                 f"Mount not detected at {mountpoint} within {timeout}s.\n"
-                f"stdout: {stdout}\nstderr: {stderr}"
+                f"{output()}"
             )
 
         _active_mounts.append((proc, mountpoint))
@@ -328,11 +380,12 @@ def _teardown_mount(proc, mountpoint):
             pass
 
     # Step 3: Drain stdout/stderr to avoid ResourceWarning
-    try:
-        proc.stdout.close()
-        proc.stderr.close()
-    except OSError:
-        pass
+    for pipe in (proc.stdout, proc.stderr):
+        try:
+            if pipe is not None:
+                pipe.close()
+        except OSError:
+            pass
 
     # Step 4: Clean up mountpoint directory
     # Drive-letter mounts on Windows don't need directory cleanup
