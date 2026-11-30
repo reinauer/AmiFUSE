@@ -5085,6 +5085,10 @@ class AmigaFuseFS(_FuseOperations):
         dst_dir, dst_name = self._split_path(new)
         if not src_name or not dst_name:
             raise FuseOSError(errno.EINVAL)
+        # Under --debug, the open objects opened as old that rename() did not
+        # follow. Only a same-name rename or a moved one makes that notable:
+        # every first rename through a handle has its own handle here (#492).
+        unfollowed = ""
         if self._winfsp:
             # FileRenameInfo keeps sending the handle's original name,
             # including a second rename back to that name. Resolve before
@@ -5101,12 +5105,15 @@ class AmigaFuseFS(_FuseOperations):
                 self._log_op("rename", old, f"renamed open object: {target}")
                 old = target
             elif matches:
-                self._log_op("rename", old, "open objects opened as it, not "
-                             f"followed: {sorted(map(str, targets))} moved={moved}")
+                unfollowed = (f"open objects opened as it, not followed: "
+                              f"{sorted(map(str, targets))} moved={moved}")
+                if moved and old != new:
+                    self._log_op("rename", old, unfollowed)
         # Two spellings of one name reach here equal: to rename(2) that is
         # one file, which stays as it is, and a handler may call it taken.
         if old == new:
-            self._log_op("rename", old, "same name: nothing to rename")
+            self._log_op("rename", old, "same name: nothing to rename"
+                         + (f"; {unfollowed}" if unfollowed else ""))
             self.getattr(old)
             return 0
         old = self._state_path(old)
