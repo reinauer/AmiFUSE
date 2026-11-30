@@ -115,6 +115,8 @@ _VOLUMES = {
     "ofs": (None, DosType.DOS0, "/probe.txt"),
     "ffs": (None, DosType.DOS1, "/probe.txt"),
 }
+# The largest file each handler takes.
+_LIMITS = {"pfs3": 0x7FFFFFFF, "sfs": 0xFFFEFFFD, "ofs": 0x7FFFFFFF, "ffs": 0x7FFFFFFF}
 
 
 @pytest.fixture(params=[
@@ -123,6 +125,7 @@ _VOLUMES = {
 ])
 def writable_volume(request, tmp_path):
     """A copy of a volume per handler, as (image, driver, existing file)."""
+    request.node.limit = _LIMITS[request.param]
     driver_name, image_name, path = _VOLUMES[request.param]
     if driver_name is None:
         image = make_adf(tmp_path / "ffs.adf", image_name,
@@ -194,7 +197,7 @@ class TestWritePastEndOfFile:
         assert after == original + bytes(100) + b"A" * 8 + b"B" * 8
         assert sparse == bytes(4096) + b"HEADER"
 
-    def test_gap_beyond_volume_fails_without_writing(self, writable_volume):
+    def test_gap_beyond_volume_fails_without_writing(self, writable_volume, request):
         image, driver, path = writable_volume
         bridge = _bridge(image, driver, read_only=False)
         try:
@@ -202,12 +205,16 @@ class TestWritePastEndOfFile:
             ops = AmigaFuseFS(bridge)
             handle = ops.open(path, os.O_RDWR)
             # Every test volume is far smaller than 100 MiB, and a file may
-            # not grow past 2 GiB - 1, the largest offset ACTION_SEEK takes,
-            # unless the handler has the 64 bit packets: then the volume is
-            # full first.
-            big = errno.EFBIG if bridge.max_file_size() < 1 << 31 else errno.ENOSPC
-            for offset, expected in ((100 << 20, errno.ENOSPC),
-                                     (1 << 31, big)):
+            # not grow past max_file_size(): 2 GiB - 1, the largest offset
+            # ACTION_SEEK takes, or just below 4 GiB for a handler with the
+            # 64 bit position packets but no 64 bit Examine. Below it the
+            # volume is full first.
+            limit = bridge.max_file_size()
+            assert limit == request.node.limit
+            for offset, expected in (
+                    (100 << 20, errno.ENOSPC),
+                    (1 << 31, errno.EFBIG if 1 << 31 >= limit else errno.ENOSPC),
+                    (1 << 32, errno.EFBIG if 1 << 32 >= limit else errno.ENOSPC)):
                 with pytest.raises(FuseOSError) as exc_info:
                     ops.write(path, b"data", offset, handle)
                 assert exc_info.value.args[0] == expected
@@ -279,14 +286,15 @@ class TestWritePastEndOfFile:
 class TestTruncateLengthLimit:
     """truncate() refuses a length that ACTION_SET_FILE_SIZE cannot carry."""
 
-    def test_out_of_range_length_leaves_file_unchanged(self, writable_volume):
-        """Lengths outside 0..0x7FFFFFFF fail; the file is unchanged.
+    def test_out_of_range_length_leaves_file_unchanged(self, writable_volume, request):
+        """Lengths outside 0..max_file_size() fail; the file is unchanged.
 
-        4 GiB + 4, 4 GiB and 2 GiB fail with EFBIG, and -1 and -4 GiB + 4
-        with EINVAL. ACTION_SET_FILE_SIZE takes a signed 32-bit size, so
+        Without the 64 bit packets 4 GiB + 4, 4 GiB and 2 GiB fail with
+        EFBIG, and -1 and -4 GiB + 4 with EINVAL. ACTION_SET_FILE_SIZE
+        takes a signed 32-bit size, so
         without the checks 4 GiB + 4 and -4 GiB + 4 reached the handler as 4
-        and cut the file to 4 bytes. A handler with the 64 bit packets takes
-        the large lengths, and the small volume refuses them with ENOSPC.
+        and cut the file to 4 bytes. A length up to max_file_size() reaches
+        the handler, and the small volume refuses it with ENOSPC.
         """
         image, driver, path = writable_volume
         bridge = _bridge(image, driver, read_only=False)
@@ -294,10 +302,11 @@ class TestTruncateLengthLimit:
             original = bridge.read_file(path, 1 << 20, 0)
             assert len(original) > 4
             ops = AmigaFuseFS(bridge)
-            big = errno.EFBIG if bridge.max_file_size() < 1 << 31 else errno.ENOSPC
-            for length, expected in (((1 << 32) + 4, big),
-                                     (1 << 32, big),
-                                     (0x80000000, big),
+            limit = bridge.max_file_size()
+            assert limit == request.node.limit
+            big = [(n, errno.EFBIG if n > limit else errno.ENOSPC)
+                   for n in ((1 << 32) + 4, 1 << 32, 0x80000000)]
+            for length, expected in (*big,
                                      (-(1 << 32) + 4, errno.EINVAL),
                                      (-1, errno.EINVAL)):
                 with pytest.raises(FuseOSError) as exc_info:
@@ -547,3 +556,29 @@ class TestTruncateWithOtherHandles:
         finally:
             bridge.close()
         assert after == bytes(3072) + b"more"
+
+
+@pytest.mark.parametrize("writable_volume", ["sfs"], indirect=True)
+def test_files_without_the_64_bit_examine_stop_below_4_gib(writable_volume):
+    """SFS refuses a write and a truncate past its limit, file unchanged."""
+    image, driver, path = writable_volume
+    bridge = _bridge(image, driver, read_only=False)
+    try:
+        original = bridge.read_file(path, 1 << 20, 0)
+        limit = bridge.max_file_size()
+        assert limit == 0xFFFEFFFD
+        ops = AmigaFuseFS(bridge)
+        handle = ops.open(path, os.O_RDWR)
+        for offset in (limit, 1 << 32):
+            with pytest.raises(FuseOSError) as exc_info:
+                ops.write(path, b"d", offset, handle)
+            assert exc_info.value.args[0] == errno.EFBIG
+        for length, expected in ((limit + 1, errno.EFBIG), ((1 << 32) + 8192, errno.EFBIG),
+                                 (limit, errno.ENOSPC)):
+            with pytest.raises(FuseOSError) as exc_info:
+                ops.truncate(path, length)
+            assert exc_info.value.args[0] == expected
+        ops.release(path, handle)
+        assert bridge.read_file(path, 1 << 20, 0) == original
+    finally:
+        bridge.close()
