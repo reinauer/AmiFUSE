@@ -377,6 +377,45 @@ class TestTimerDevice:
         assert _m68k_list(timer.mem) == [IO]
         assert timer.mem.r8(IO + 8) == NT_REPLYMSG
 
+    @pytest.mark.parametrize("action", ["abort", "resend"])
+    def test_an_interrupt_may_change_a_request_of_the_same_batch(self, timer, action):
+        """A PA_SOFTINT reply's interrupt aborts or re-sends a due request.
+
+        deliver() runs the interrupt in the middle of its batch. A request
+        the interrupt aborted is replied once, by AbortIO, and one it
+        re-sent waits for its new deadline.
+        """
+        caused = []
+
+        def cause(intr):
+            caused.append(intr)
+            if len(caused) == 1:
+                if action == "abort":
+                    timer.exec.AbortIO(timer.ctx, IO2)
+                else:
+                    timer.send(IO2, secs=5)
+
+        timer.exec.ctx = SimpleNamespace(mem=timer.mem)
+        timer.exec.soft_int = SimpleNamespace(cause=cause)
+        timer.mem.w8(PORT + 14, PA_SOFTINT)
+        timer.mem.w32(PORT + 16, PORT + 16)  # mp_SoftInt
+        timer.send(IO, micro=50_000)
+        timer.send(IO2, micro=100_000)
+        timer.clock.now = 101.0
+        assert timer.device.deliver() == {}
+        assert timer.device.deliveries == 1
+        assert timer.exec.signals_sent == []
+        if action == "abort":
+            assert caused == [PORT + 16] * 2
+            assert timer.exec.port_mgr.ports[PORT].queue == [IO, IO2]
+            assert _m68k_list(timer.mem) == [IO, IO2]
+            assert timer.mem.r8s(IO2 + 31) == -2
+            assert timer.device.next_deadline() == float("inf")
+        else:
+            assert caused == [PORT + 16]
+            assert timer.exec.port_mgr.ports[PORT].queue == [IO]
+            assert timer.device.next_deadline() == pytest.approx(106.0)
+
     def test_unreadable_request_does_not_stop_the_others(self, timer):
         """A request whose memory is gone is dropped; the rest are replied."""
         timer.send(IO, micro=100_000)

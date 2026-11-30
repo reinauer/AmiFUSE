@@ -314,7 +314,12 @@ class AmiFuseTimerDevice(TimerDevice):
             for io, (deadline, device) in self._pending.items()
             if fast_forward or deadline <= now
         ]
-        for _, io, device in sorted(due):
+        for deadline, io, device in sorted(due):
+            # A PA_SOFTINT reply runs the port's interrupt at once, and it
+            # can abort a request of this batch (AbortIO replied it) or
+            # re-send one (it has a new deadline).
+            if self._pending.get(io) != (deadline, device):
+                continue
             del self._pending[io]
             # Each request on its own, so that one the handler broke cannot
             # cost the others their replies.
