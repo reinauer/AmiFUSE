@@ -57,7 +57,7 @@ class File64:
         return (DP64_INIT, -1, 0)
 
 
-def _bridge(handler, pos64=None):
+def _bridge(handler, pos64=None, examine64=True):
     b = object.__new__(fs.HandlerBridge)
     b._lock = threading.RLock()
     b._debug = False
@@ -65,6 +65,7 @@ def _bridge(handler, pos64=None):
     b.mem = MockMemory(size_kib=64)
     b.mem.w32(FH + 36, FH_ARG)  # fh_Args
     b._pos64 = pos64
+    b._examine64 = examine64
 
     def packet(action, args, label, attempts=1, dp64=False, **limits):
         assert dp64, f"classic {label}"
@@ -80,6 +81,54 @@ def test_the_first_need_asks_once():
     assert b.max_file_size() == fs._MAX_FILE_SIZE64
     assert b.max_file_size() == fs._MAX_FILE_SIZE64
     assert handler.sent == [GET_POS]
+
+
+def test_without_the_64_bit_examine_the_limit_stays_in_32_bits():
+    """Position packets without the 64 bit Examine stay in 32 bits."""
+    b = _bridge(File64(), examine64=False)
+    assert b.max_file_size() == fs._MAX_FILE_SIZE4G == 0xFFFEFFFD
+
+
+def test_the_examine_probe_runs_on_the_root():
+    for answers, limit in ((True, fs._MAX_FILE_SIZE64), (False, fs._MAX_FILE_SIZE4G),
+                           (None, fs._MAX_FILE_SIZE4G)):
+        b = _bridge(File64(), examine64=None)
+        b.locate = MagicMock(return_value=(0x300, 0))
+        b.free_lock = MagicMock()
+
+        def examine(lock, answers=answers, b=b):
+            b._examine64 = answers
+            return {}
+
+        b._examine_lock = MagicMock(side_effect=examine)
+        assert b.max_file_size() == limit
+        assert b.max_file_size() == limit
+        b.locate.assert_called_with(0, "")
+        b.free_lock.assert_called_with(0x300)
+        # an Examine that decides nothing is tried again next time
+        assert b._examine_lock.call_count == (2 if answers is None else 1)
+
+
+def test_no_root_lock_asks_no_examine():
+    b = _bridge(File64(), examine64=None)
+    b.locate = MagicMock(return_value=(0, -1))
+    b.free_lock = MagicMock()
+    b._examine_lock = MagicMock()
+    assert b.max_file_size() == fs._MAX_FILE_SIZE4G
+    b._examine_lock.assert_not_called()
+    b.free_lock.assert_not_called()
+
+
+def test_a_failing_examine_frees_the_root_lock():
+    b = _bridge(File64(), examine64=None)
+    b.locate = MagicMock(return_value=(0x300, 0))
+    b.free_lock = MagicMock()
+    b._examine_lock = MagicMock(side_effect=RuntimeError("handler"))
+    try:
+        b.max_file_size()
+    except RuntimeError:
+        pass
+    b.free_lock.assert_called_once_with(0x300)
 
 
 def test_a_handler_without_them_keeps_the_long_limit():

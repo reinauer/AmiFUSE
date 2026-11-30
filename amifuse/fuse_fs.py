@@ -287,6 +287,9 @@ class SeekResult(Enum):
 #   of a packet wait (_PacketWait).
 IO_CHUNK = 64 * 1024
 
+# No 64 bit Examine (SFS): 32 bit sizes, room for an IO_CHUNK read at 0.
+_MAX_FILE_SIZE4G = 0xFFFFFFFD - IO_CHUNK
+
 # The size of the host-side buffer of zeros that fills the gap before a
 # write past end of file, one packet's worth, so a large gap needs no more
 # memory than an ordinary write.
@@ -2540,9 +2543,25 @@ class HandlerBridge:
             return SeekResult.FAILED, None
         return SeekResult.OK, old[1]
 
+    def _has_examine64(self) -> bool:
+        """Whether the handler answers the 64 bit Examine, asked on the root."""
+        with self._lock:
+            if self._examine64 is None:
+                lock, _ = self.locate(0, "")
+                if lock:
+                    try:
+                        self._examine_lock(lock)
+                    finally:
+                        self.free_lock(lock)
+            return bool(self._examine64)
+
     def max_file_size(self) -> int:
-        """The largest offset and size the handler's packets can carry."""
-        return _MAX_FILE_SIZE64 if self._has_pos64() else _MAX_FILE_SIZE
+        """The largest offset and size the handler takes."""
+        if not self._has_pos64():
+            return _MAX_FILE_SIZE
+        if not self._has_examine64():
+            return _MAX_FILE_SIZE4G
+        return _MAX_FILE_SIZE64
 
     def handle_position(self, fh_addr: int) -> Tuple[bool, Optional[int]]:
         """Return the handler's position for the handle, without moving it.
@@ -4530,8 +4549,8 @@ class AmigaFuseFS(_FuseOperations):
         # ACTION_SET_FILE_SIZE carries the size in dp_Arg2, a signed LONG,
         # so the handler sees only the low 32 bits of the length: 4 GiB + 4
         # and -4 GiB + 4 both arrive as 4. Fail a negative length with
-        # EINVAL, as truncate(2) does, and one above 0x7FFFFFFF with EFBIG,
-        # as write() does, unless the handler has the 64 bit packets.
+        # EINVAL, as truncate(2) does, and one above max_file_size() with
+        # EFBIG, as write() does.
         if length < 0:
             raise FuseOSError(errno.EINVAL)
         self._fit_file_size_limit(length, 0)
