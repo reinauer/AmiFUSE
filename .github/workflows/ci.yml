@@ -21,7 +21,7 @@ env:
   # The installed-wheel job instead installs the release the wheel itself
   # requires, so its version check has to change together with the amitools
   # pin in pyproject.toml.
-  AMITOOLS_SPEC: "amitools[vamos]>=0.10.0,<0.11"
+  AMITOOLS_SPEC: "amitools[vamos]>=0.10.1,<0.11"
 
 jobs:
   package-smoke:
