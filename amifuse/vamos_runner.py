@@ -245,9 +245,6 @@ class VamosHandlerRuntime:
         self.slm.lib_mgr.add_impl_cls("timer.device", self._get_timer_device)
         self.slm.lib_mgr.add_impl_cls("console.device", NullDevice)
         self.slm.open_base_libs()
-        # Register the shared vamos disk device. The backend is supplied by
-        # HandlerBridge after it has applied AmiFUSE's image detection.
-        self.disk_session.install_devices(self.slm)
 
 
     def _get_timer_device(self):
@@ -263,6 +260,8 @@ class VamosHandlerRuntime:
         self.scsi_debug = debug
         self.disk_session.debug = debug
         self.disk_session.set_backend(0, backend, owned=False)
+        # amitools 0.10.1 installs only devices that have a unit.
+        self.disk_session.install_devices(self.slm)
 
     def enable_trace(self, show_regs: bool = False):
         if not self.machine:
