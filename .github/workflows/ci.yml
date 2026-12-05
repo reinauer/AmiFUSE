@@ -5,6 +5,22 @@ on:
     branches: [main]
   pull_request:
     branches: [main]
+  # Daily, the test jobs run against the newest amitools release instead
+  # of the pin, and the amitools-release job reports a release newer than
+  # the pin, with the outcome. AmiFUSE runs on vamos internals that any
+  # amitools release may change, so a new release is tested before the pin
+  # moves, not found by users.
+  schedule:
+    - cron: "17 5 * * *"
+  workflow_dispatch:
+    inputs:
+      amitools_spec:
+        description: >-
+          amitools to test against, as a pip requirement (empty: the pin).
+          For example "amitools[vamos]" for the newest release, or
+          "amitools[vamos] @ git+https://github.com/cnvogelg/amitools.git@main".
+        required: false
+        default: ""
 
 env:
   # The AmiFUSE-testing commit the fixture clone steps check out, so a push
@@ -15,13 +31,15 @@ env:
   # reinauer/AmiFUSE-testing's main here in a PR. A SHA that can't be fetched
   # fails the clone step, and with it every job that uses the fixtures.
   AMIFUSE_TESTING_SHA: d313203ac20124b004911aeb66f75f15a2eefcb9
-  # The amitools the test jobs install, as a pip requirement. A branch that
-  # needs unreleased amitools changes can point it at a git ref, such as
-  # "amitools[vamos] @ git+https://github.com/cnvogelg/amitools.git@<sha>".
-  # The installed-wheel job instead installs the release the wheel itself
-  # requires, so its version check has to change together with the amitools
-  # pin in pyproject.toml.
-  AMITOOLS_SPEC: "amitools[vamos]>=0.10.1,<0.11"
+  # The amitools the test jobs install, as a pip requirement. Pushes and
+  # pull requests use the pin, which has to move together with the one in
+  # pyproject.toml. The scheduled run takes the newest release, and a manual
+  # run takes its amitools_spec input. A branch that needs unreleased
+  # amitools changes can point the pin here at a git ref, such as
+  # "amitools[vamos] @ git+https://github.com/cnvogelg/amitools.git@<sha>",
+  # but that must not reach main. The installed-wheel job instead installs
+  # the release the wheel itself requires.
+  AMITOOLS_SPEC: ${{ inputs.amitools_spec || (github.event_name == 'schedule' && 'amitools[vamos]') || 'amitools[vamos]==0.10.1' }}
 
 jobs:
   package-smoke:
@@ -63,7 +81,7 @@ jobs:
         working-directory: ${{ runner.temp }}
         run: |
           python -m amifuse --help
-          python -c "from importlib.metadata import version; import greenlet, machine68k; assert version('amitools').split('.')[:2] == ['0', '10'], version('amitools'); assert version('machine68k') == '0.5.2'; print('greenlet', version('greenlet'), 'machine68k', version('machine68k'))"
+          python -c "from importlib.metadata import requires, version; import greenlet, machine68k; pin = next(r for r in requires('amifuse') if r.startswith('amitools')).split('==')[1].strip(); assert version('amitools') == pin, (version('amitools'), pin); assert version('machine68k') == '0.5.2'; print('amitools', version('amitools'), 'greenlet', version('greenlet'), 'machine68k', version('machine68k'))"
           python -c "from pathlib import Path; import tempfile; from amifuse.rdb_inspect import detect_adf; d=tempfile.TemporaryDirectory(); p=Path(d.name)/'test.adf'; p.write_bytes(b'DOS\0'+bytes(901116)); assert detect_adf(p) is not None"
       - name: Check the bundled FastFileSystem in the installed package
         working-directory: ${{ runner.temp }}
@@ -354,3 +372,42 @@ jobs:
         shell: pwsh
         run: |
           Get-CimInstance Win32_Process | Where-Object { $_.CommandLine -match 'amifuse' } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
+
+  amitools-release:
+    name: Newest amitools release
+    # Only the scheduled run tests the newest release; see `on:` above.
+    if: always() && github.event_name == 'schedule'
+    needs: [unit-tests, integration-tests, tools-smoke, mount-tests]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      issues: write
+    steps:
+      - uses: actions/checkout@v4
+      - name: Report a release newer than the pin
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          NEEDS: ${{ toJSON(needs) }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          pinned=$(python3 -c "import tomllib; deps = tomllib.load(open('pyproject.toml', 'rb'))['project']['dependencies']; print(next(d for d in deps if d.startswith('amitools')).split('==')[1].strip())")
+          newest=$(curl -fsS https://pypi.org/pypi/amitools/json | python3 -c "import json, sys; print(json.load(sys.stdin)['info']['version'])")
+          echo "pinned: $pinned, newest release: $newest"
+          if [ "$newest" = "$pinned" ]; then
+            exit 0
+          fi
+          failed=$(jq -r 'to_entries | map(select(.value.result != "success") | "\(.key): \(.value.result)") | join(", ")' <<<"$NEEDS")
+          if [ -z "$failed" ]; then
+            outcome="The test jobs pass against amitools $newest. Moving the pin from $pinned in pyproject.toml and AMITOOLS_SPEC in .github/workflows/ci.yml should be all it takes."
+          else
+            outcome="The test jobs fail against amitools $newest ($failed). AmiFUSE needs changes before the pin can move from $pinned."
+          fi
+          title="amitools $newest is out"
+          body=$(printf '%s\n\nLast checked by the scheduled CI run %s.\n' "$outcome" "$RUN_URL")
+          number=$(gh issue list --state open --search "in:title \"$title\"" --json number,title --jq "map(select(.title == \"$title\")) | .[0].number // empty")
+          if [ -n "$number" ]; then
+            gh issue edit "$number" --body "$body"
+          else
+            gh issue create --title "$title" --body "$body"
+          fi

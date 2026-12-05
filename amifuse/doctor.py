@@ -25,6 +25,21 @@ class CheckResult:
     fix_description: Optional[str] = None
 
 
+def _amitools_requirement() -> str:
+    """The amitools requirement installed AmiFUSE declares, pin included.
+
+    Read from the package metadata, so the hint follows pyproject.toml's
+    pin without a copy of it here.
+    """
+    try:
+        for req in importlib_metadata.requires("amifuse") or ():
+            if req.startswith("amitools") and ";" not in req:
+                return req.replace(" ", "")
+    except importlib_metadata.PackageNotFoundError:
+        pass
+    return "amitools[vamos]"
+
+
 def run_checks() -> List[CheckResult]:
     """Run all diagnostic checks and return results."""
     results = []
@@ -45,7 +60,7 @@ def run_checks() -> List[CheckResult]:
     except ImportError:
         results.append(CheckResult(
             "amitools", "error", "amitools is not installed",
-            fixable=True, fix_description='pip install "amitools[vamos]>=0.10.1,<0.11"',
+            fixable=True, fix_description=f'pip install "{_amitools_requirement()}"',
         ))
 
     # 3. machine68k (subprocess isolation -- segfaults can kill the process)

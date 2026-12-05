@@ -32,8 +32,12 @@ classifiers = [
 
 dependencies = [
     "fusepy>=3.0",
-    # A minor release may change the API this code uses, as 0.10.0 did.
-    "amitools[vamos]>=0.10.1,<0.11",
+    # Pinned to one release: AmiFUSE runs on vamos internals (DiskSession,
+    # DosPktHandler, the scheduler) that any amitools release may change,
+    # as 0.10.1 changed when install_devices() registers a device. CI's
+    # scheduled run tests the newest release and reports when one is out.
+    # Move AMITOOLS_SPEC in .github/workflows/ci.yml together with this pin.
+    "amitools[vamos]==0.10.1",
     # amitools only asks for 0.5.0; 0.5.2 dispatches memory callbacks
     # across the full 32-bit address space and has Windows wheels on PyPI.
     "machine68k>=0.5.2",
