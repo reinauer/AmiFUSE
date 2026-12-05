@@ -2,14 +2,22 @@
 
 ## Windows physical-disk release checks
 
-AmiFUSE requires upstream amitools 0.10.1, which includes the
+AmiFUSE pins upstream amitools 0.10.1, which includes the
 physical-disk support, partition range locks, scheduler changes, and
-`DosPktHandler.do_packet64()` AmiFUSE needs.
+`DosPktHandler.do_packet64()` AmiFUSE needs. AmiFUSE runs on vamos
+internals that any amitools release may change, so the pin is exact, and
+it moves only after CI has passed against the new release. CI's daily
+scheduled run tests the newest amitools release and opens an issue,
+"amitools X is out", that says whether the test jobs pass against it.
+To try another amitools by hand, start the CI workflow with its
+`amitools_spec` input, such as `amitools[vamos]` for the newest release or
+a git requirement for an unreleased commit. Move the pin in
+`pyproject.toml` and `AMITOOLS_SPEC` in `.github/workflows/ci.yml`
+together.
 
 The installed-wheel CI job checks ordinary-image commands with the
-declared `amitools[vamos]>=0.10.1,<0.11`, which resolves to the newest 0.10
-release, and with `machine68k==0.5.2`, the lowest release the declared
-`machine68k>=0.5.2` allows. It
+pinned `amitools[vamos]==0.10.1`, and with `machine68k==0.5.2`, the lowest
+release the declared `machine68k>=0.5.2` allows. It
 installs the AmiFUSE wheel with dependency resolution enabled, checks the
 resulting dependencies, and exercises the installed package outside the
 checkout.

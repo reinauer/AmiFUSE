@@ -243,6 +243,7 @@ class TestRunChecks:
         assert c.status == "error"
         assert c.fixable is True
         assert "not installed" in c.message
+        assert c.fix_description.startswith('pip install "amitools[vamos]')
 
     def test_machine68k_ok(self):
         patches = _patch_all_checks(subprocess_rc=0)
@@ -680,3 +681,29 @@ class TestDriversCheck:
         c = _find_check(results, "drivers")
         assert c.status == "warning"
         assert "missing" in c.message
+
+
+# ---------------------------------------------------------------------------
+# The amitools install hint follows the package's pin
+# ---------------------------------------------------------------------------
+
+
+class TestAmitoolsRequirement:
+    def test_the_hint_names_the_declared_pin(self):
+        from amifuse import doctor
+
+        requires = [
+            "fusepy>=3.0",
+            "amitools[vamos] ==0.10.1",
+            'amitools[vamos]>=0.11; extra == "next"',
+            "machine68k>=0.5.2",
+        ]
+        with patch.object(doctor.importlib_metadata, "requires", return_value=requires):
+            assert doctor._amitools_requirement() == "amitools[vamos]==0.10.1"
+
+    def test_without_package_metadata_the_hint_names_amitools(self):
+        from amifuse import doctor
+
+        missing = doctor.importlib_metadata.PackageNotFoundError("amifuse")
+        with patch.object(doctor.importlib_metadata, "requires", side_effect=missing):
+            assert doctor._amitools_requirement() == "amitools[vamos]"
